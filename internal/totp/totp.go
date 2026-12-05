@@ -1,0 +1,59 @@
+// Package totp implements RFC 6238 one-time codes (30 s, 6 digits, SHA-1) for two-factor sign-in.
+package totp
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+)
+
+var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// NewSecret returns a random base32 secret.
+func NewSecret() string {
+	b := make([]byte, 20)
+	rand.Read(b)
+	return b32.EncodeToString(b)
+}
+
+func code(secret string, counter uint64) (string, error) {
+	key, err := b32.DecodeString(strings.ToUpper(strings.ReplaceAll(secret, " ", "")))
+	if err != nil {
+		return "", err
+	}
+	var msg [8]byte
+	binary.BigEndian.PutUint64(msg[:], counter)
+	m := hmac.New(sha1.New, key)
+	m.Write(msg[:])
+	h := m.Sum(nil)
+	off := h[len(h)-1] & 0x0f
+	v := binary.BigEndian.Uint32(h[off:off+4]) & 0x7fffffff
+	return fmt.Sprintf("%06d", v%1000000), nil
+}
+
+// Check accepts the code of the current 30 s step and one step either side.
+func Check(secret, c string) bool {
+	c = strings.TrimSpace(c)
+	if len(c) != 6 {
+		return false
+	}
+	now := uint64(time.Now().Unix() / 30)
+	for _, d := range []int64{0, -1, 1} {
+		want, err := code(secret, uint64(int64(now)+d))
+		if err == nil && hmac.Equal([]byte(want), []byte(c)) {
+			return true
+		}
+	}
+	return false
+}
+
+// URL is the otpauth:// link authenticator apps import.
+func URL(secret, account string) string {
+	return fmt.Sprintf("otpauth://totp/%s?secret=%s&issuer=%s", url.PathEscape("DNS-UI:"+account), secret, url.QueryEscape("DNS-UI"))
+}

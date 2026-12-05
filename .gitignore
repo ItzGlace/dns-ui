@@ -1,0 +1,8 @@
+research_notes/
+reports/
+internal/geo/data/*
+!internal/geo/data/.gitkeep
+/dist/
+web/node_modules/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep

@@ -1,0 +1,218 @@
+// Package pki issues the certificates the panel and its nodes use to talk to each other (mTLS).
+// The panel keeps a private CA; each node gets a certificate for its own key through a signed
+// request, so node keys never leave the node.
+package pki
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const PanelName = "dns-ui-panel"
+
+// CA is the panel's certificate authority plus the panel's client certificate.
+type CA struct {
+	Cert   *x509.Certificate
+	Key    *ecdsa.PrivateKey
+	PEM    []byte
+	Client tls.Certificate
+}
+
+func writePEM(path, typ string, der []byte, mode os.FileMode) error {
+	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), mode)
+}
+
+func serial() *big.Int {
+	n, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	return n
+}
+
+// LoadOrCreateCA reads dir/ca.crt and ca.key, creating them on first use, and issues the panel
+// client certificate.
+func LoadOrCreateCA(dir string) (*CA, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	crtPath, keyPath := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key")
+	if _, err := os.Stat(crtPath); errors.Is(err, os.ErrNotExist) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		tpl := &x509.Certificate{
+			SerialNumber:          serial(),
+			Subject:               pkix.Name{CommonName: "DNS-UI node CA"},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().AddDate(20, 0, 0),
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+		if err != nil {
+			return nil, err
+		}
+		kd, _ := x509.MarshalECPrivateKey(key)
+		if err := writePEM(keyPath, "EC PRIVATE KEY", kd, 0o600); err != nil {
+			return nil, err
+		}
+		if err := writePEM(crtPath, "CERTIFICATE", der, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	crtPEM, err := os.ReadFile(crtPath)
+	if err != nil {
+		return nil, err
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	cb, _ := pem.Decode(crtPEM)
+	kb, _ := pem.Decode(keyPEM)
+	if cb == nil || kb == nil {
+		return nil, errors.New("pki: bad CA files")
+	}
+	cert, err := x509.ParseCertificate(cb.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	key, err := x509.ParseECPrivateKey(kb.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	ca := &CA{Cert: cert, Key: key, PEM: crtPEM}
+	// a fresh client certificate on every start, valid for a year
+	ck, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{
+		SerialNumber: serial(),
+		Subject:      pkix.Name{CommonName: PanelName},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().AddDate(1, 0, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, cert, &ck.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	ca.Client = tls.Certificate{Certificate: [][]byte{der}, PrivateKey: ck}
+	return ca, nil
+}
+
+// Fingerprint is the SHA-256 of the CA certificate, carried in join tokens.
+func (c *CA) Fingerprint() string {
+	h := sha256.Sum256(c.Cert.Raw)
+	return hex.EncodeToString(h[:])
+}
+
+// FingerprintPEM computes the fingerprint of a PEM certificate.
+func FingerprintPEM(p []byte) (string, error) {
+	b, _ := pem.Decode(p)
+	if b == nil {
+		return "", errors.New("bad certificate")
+	}
+	h := sha256.Sum256(b.Bytes)
+	return hex.EncodeToString(h[:]), nil
+}
+
+// Pool returns a pool with the CA.
+func (c *CA) Pool() *x509.CertPool {
+	p := x509.NewCertPool()
+	p.AddCert(c.Cert)
+	return p
+}
+
+// NodeName is the certificate name of a node.
+func NodeName(id int64) string { return "node-" + big.NewInt(id).String() }
+
+// SignNode signs a node's certificate request for 2 years. addrs go into the certificate too.
+func (c *CA) SignNode(csrPEM []byte, id int64, addrs []string) ([]byte, time.Time, string, error) {
+	b, _ := pem.Decode(csrPEM)
+	if b == nil {
+		return nil, time.Time{}, "", errors.New("bad certificate request")
+	}
+	csr, err := x509.ParseCertificateRequest(b.Bytes)
+	if err != nil {
+		return nil, time.Time{}, "", err
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, time.Time{}, "", err
+	}
+	exp := time.Now().AddDate(2, 0, 0)
+	sn := serial()
+	tpl := &x509.Certificate{
+		SerialNumber: sn,
+		Subject:      pkix.Name{CommonName: NodeName(id)},
+		DNSNames:     []string{NodeName(id)},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     exp,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	for _, a := range addrs {
+		if ip := net.ParseIP(a); ip != nil {
+			tpl.IPAddresses = append(tpl.IPAddresses, ip)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, c.Cert, csr.PublicKey, c.Key)
+	if err != nil {
+		return nil, time.Time{}, "", err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), exp, sn.Text(16), nil
+}
+
+// NewNodeKey makes a node key and a certificate request; it returns both as PEM.
+func NewNodeKey() (keyPEM, csrPEM []byte, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "dns-ui-node"}}, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	kd, _ := x509.MarshalECPrivateKey(key)
+	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil
+}
+
+// SelfSigned makes a throwaway certificate for the panel before a real one exists.
+func SelfSigned(hosts []string) (tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: serial(),
+		Subject:      pkix.Name{CommonName: "DNS-UI"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().AddDate(10, 0, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	for _, h := range hosts {
+		if ip := net.ParseIP(h); ip != nil {
+			tpl.IPAddresses = append(tpl.IPAddresses, ip)
+		} else if h != "" {
+			tpl.DNSNames = append(tpl.DNSNames, h)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}
