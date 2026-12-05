@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS-UI · Sign in</title>
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/console.css">
+<link rel="stylesheet" href="assets/app.css">
+<style>
+body{ min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:32px 16px; position:relative; overflow:hidden; }
+/* subtle background: a faint dot grid fading out from the centre, plus a soft accent glow */
+body::before{ content:''; position:fixed; inset:0; z-index:0; pointer-events:none;
+  background-image:radial-gradient(circle,var(--border-strong) 1px,transparent 1.4px); background-size:22px 22px;
+  -webkit-mask-image:radial-gradient(ellipse 60% 55% at 50% 45%,#000 10%,transparent 75%); mask-image:radial-gradient(ellipse 60% 55% at 50% 45%,#000 10%,transparent 75%); opacity:.7; }
+body::after{ content:''; position:fixed; left:50%; top:42%; width:640px; height:420px; transform:translate(-50%,-50%); z-index:0; pointer-events:none;
+  background:radial-gradient(closest-side,color-mix(in srgb,var(--accent) 14%,transparent),transparent); }
+.corner{ position:fixed; top:18px; right:18px; z-index:2; }
+.login{ position:relative; z-index:1; width:100%; max-width:380px; background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:28px 28px 24px; box-shadow:var(--shadow-md); }
+.lg-brand{ display:flex; flex-direction:column; align-items:center; gap:10px; margin-bottom:22px; text-align:center; }
+.lg-brand .brand-mark{ width:46px; height:46px; border-radius:13px; }
+.lg-brand .brand-mark .icon{ width:26px; height:26px; }
+.lg-brand h1{ font-size:calc(20px*var(--fs)); font-weight:700; letter-spacing:-.01em; }
+.lg-brand p{ font-size:calc(12.5px*var(--fs)); color:var(--text-3); margin-top:-4px; }
+.lg-form{ display:flex; flex-direction:column; gap:14px; }
+.pw{ position:relative; }
+.pw .input{ padding-right:38px; }
+.pw .icon-btn{ position:absolute; right:4px; top:50%; transform:translateY(-50%); }
+.otp{ display:grid; grid-template-columns:repeat(6,1fr); gap:6px; }
+.otp .input{ text-align:center; font-family:var(--font-mono); font-size:calc(17px*var(--fs)); font-weight:600; padding:8px 0; }
+.otp-lbl{ display:flex; justify-content:space-between; align-items:baseline; }
+.otp-lbl .badge{ font-family:var(--font-sans); }
+.lg-btn{ justify-content:center; padding:10px 12px; font-size:calc(13.5px*var(--fs)); margin-top:4px; }
+.remember{ display:flex; align-items:center; gap:10px; font-size:calc(12.5px*var(--fs)); color:var(--text-2); }
+.lg-foot{ position:relative; z-index:1; margin-top:18px; text-align:center; font-size:calc(11.5px*var(--fs)); color:var(--text-3); line-height:1.7; max-width:380px; }
+.lg-foot .kbd{ margin:0 2px; }
+.lg-meta{ display:flex; justify-content:center; gap:10px; align-items:center; }
+</style>
+</head>
+<body>
+<div class="corner"><button type="button" class="round-btn" data-theme-toggle aria-label="Toggle colour theme"><svg class="icon icon-16 i-sun"><use href="#i-sun"></use></svg><svg class="icon icon-16 i-moon"><use href="#i-moon"></use></svg></button></div>
+
+<main class="login">
+  <div class="lg-brand">
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true" style="width:56px;height:56px"><use href="#logo"></use></svg>
+    <div><h1 style="font-weight:800;letter-spacing:-.01em;font-size:calc(24px*var(--fs))">DNS-UI</h1></div>
+    <p>Sign in to the panel</p>
+  </div>
+  <form class="lg-form" id="form" novalidate>
+    <div class="field"><label for="u">Username</label><input class="input" id="u" autocomplete="username" autocapitalize="off" spellcheck="false" required></div>
+    <div class="field"><label for="p">Password</label>
+      <div class="pw"><input class="input" id="p" type="password" autocomplete="current-password" required><button type="button" class="icon-btn" id="pw-eye" aria-label="Show password"><svg class="icon icon-16"><use href="#i-eye"></use></svg></button></div>
+    </div>
+    <div class="field" id="otp-row" hidden>
+      <div class="otp-lbl"><label class="lbl" for="o1">Authenticator code</label><span class="badge ok">2FA on</span></div>
+      <div class="otp" id="otp">
+        <input class="input" id="o1" inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1">
+        <input class="input" inputmode="numeric" maxlength="1" aria-label="Digit 2">
+        <input class="input" inputmode="numeric" maxlength="1" aria-label="Digit 3">
+        <input class="input" inputmode="numeric" maxlength="1" aria-label="Digit 4">
+        <input class="input" inputmode="numeric" maxlength="1" aria-label="Digit 5">
+        <input class="input" inputmode="numeric" maxlength="1" aria-label="Digit 6">
+      </div>
+    </div>
+    <div class="callout warn" id="err" hidden style="font-size:calc(12.5px*var(--fs))"><svg class="icon icon-16"><use href="#i-alert"></use></svg><div id="err-t"></div></div>
+    <button class="btn btn--primary lg-btn" type="submit" id="go"><svg class="icon icon-16"><use href="#i-lock"></use></svg>Sign in</button>
+  </form>
+</main>
+
+<div class="lg-foot">
+  <div>Locked out? Run <span class="kbd">dns-ui</span> on the server and pick <b>Change username and password</b>.</div>
+  <div class="lg-meta"><span>Stays signed in for 7 days</span></div>
+</div>
+<script src="assets/js/login.js"></script>
+</body>
+</html>

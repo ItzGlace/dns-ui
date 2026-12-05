@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS-UI · DNS</title>
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/console.css">
+<link rel="stylesheet" href="assets/app.css">
+<style>
+.chips{ display:flex; gap:4px; flex-wrap:wrap; max-width:440px; }
+.chips .more{ font-size:calc(11.5px*var(--fs)); color:var(--text-3); align-self:center; margin-left:2px; }
+.fwd{ display:inline-flex; align-items:center; gap:6px; font-family:var(--font-mono); font-size:calc(12.5px*var(--fs)); }
+.fwd-sub{ font-family:var(--font-mono); font-size:calc(11.5px*var(--fs)); color:var(--text-3); margin-top:3px; }
+.fwd-sub b{ color:var(--s3); font-weight:600; }
+.off td{ opacity:.5; } .off td:first-child{ opacity:1; }
+.dialog{ max-width:640px; }
+.picker-list{ max-height:260px; }
+.picker-list .ph{ font-family:var(--font-sans); font-size:calc(10.5px*var(--fs)); font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-3); cursor:default; padding:6px 8px 4px; }
+.picker-list .ph:hover{ background:transparent; }
+.picker-list mark{ background:transparent; color:var(--accent); font-weight:700; }
+.prows{ display:flex; flex-direction:column; gap:6px; }
+.prow{ display:grid; grid-template-columns:max-content 96px 18px 96px 28px; justify-content:start; gap:6px; align-items:center; padding:4px; border-radius:9px; border:1px solid transparent; }
+.prow.clash{ border-color:var(--error); background:var(--error-weak); }
+.prow .radios{ width:max-content; }
+.prow .radios button{ padding:6px 10px; font-size:calc(12px*var(--fs)); }
+.prow .input{ min-height:32px; padding:5px 8px; text-align:center; }
+.prow .input.bad{ border-color:var(--error); }
+.prow .dash{ text-align:center; color:var(--text-3); font-size:calc(12px*var(--fs)); }
+.prow .note{ grid-column:1 / -1; font-size:calc(11.5px*var(--fs)); color:var(--error); padding:0 2px 2px; }
+.prow input::-webkit-outer-spin-button,.prow input::-webkit-inner-spin-button{ -webkit-appearance:none; margin:0; }
+.prow input[type=number]{ -moz-appearance:textfield; }
+.dtag.port{ background:color-mix(in srgb,var(--s3) 14%,transparent); color:var(--s3); }
+.dtag.bad{ background:var(--error-weak); color:var(--error); }
+.dtag.clash{ background:var(--error-weak); color:var(--error); box-shadow:inset 0 0 0 1px var(--error); }
+.check{ margin-top:8px; font-size:calc(12.5px*var(--fs)); line-height:1.5; border-radius:10px; padding:10px 12px; display:flex; gap:10px; }
+.check .icon{ margin-top:2px; flex-shrink:0; }
+.check.ok{ background:var(--ok-weak); color:var(--text); } .check.ok .icon{ color:var(--text-2); }
+.check.err{ background:var(--error-weak); color:var(--text); } .check.err .icon{ color:var(--error); }
+.check ul{ margin:4px 0 0; padding-left:16px; }
+.check .mono{ font-size:calc(12px*var(--fs)); }
+.check a{ color:var(--accent); cursor:pointer; text-decoration:underline; }
+.btn[disabled]{ opacity:.45; pointer-events:none; }
+@media (max-width:760px){
+  .prow{ grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr) 28px; }
+  .prow .radios{ grid-column:1 / -1; width:auto; }
+  .prow .radios button{ flex:1; }
+  .lt td:nth-child(3){ flex:1 1 100%; order:4; }
+  .lt td:nth-child(4){ order:1; flex:0 0 auto; }
+  .lt td:nth-child(4)::before{ display:none !important; }
+  .chips{ max-width:none; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside data-rail="dns" data-links></aside>
+  <div class="main">
+    <header data-topbar></header>
+    <main class="content">
+      <div class="head">
+        <h1>DNS</h1>
+        <div class="btn-row">
+          <label class="search"><svg class="icon icon-16"><use href="#i-search"></use></svg><input id="q" placeholder="Search" aria-label="Search groups"></label>
+          <button class="btn btn--primary" data-modal="m-group" data-new><svg class="icon icon-14"><use href="#i-plus"></use></svg>New group</button>
+        </div>
+      </div>
+
+      <section class="c-card flush">
+        <table class="lt">
+          <thead><tr><th style="width:56px"></th><th>Name</th><th>Domains</th><th>Layer</th><th>Forward to</th><th class="r">Queries · 24h</th><th style="width:80px"></th></tr></thead>
+          <tbody id="rows"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </section>
+          </main>
+  </div>
+</div>
+
+<div class="modal" id="m-group" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="m-title">
+    <div class="dialog-head"><h2 id="m-title">Edit group</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body">
+      <div class="frow"><label class="mid">Enabled</label><div><label class="switch"><input type="checkbox" id="f-on" checked><i></i></label></div></div>
+      <div class="frow"><label for="f-name">Name</label><div><input class="input" id="f-name"></div></div>
+      <div class="frow"><label for="f-dom-q">Domains</label><div>
+        <div class="picker-box" id="dombox"><span id="f-doms" style="display:contents"></span><input id="f-dom-q" placeholder="Type a domain, then space (geosite:name works too)" autocomplete="off" spellcheck="false"></div>
+        <div class="tag-legend"><span><i style="background:var(--surface);border:1px solid var(--border-strong)"></i>exact</span><span><i style="background:var(--info)"></i>*. with subdomains</span><span><i style="background:var(--warn)"></i>regexp: regex</span></div>
+      </div></div>
+      <div class="frow"><label for="f-geo-q">Geo files</label><div class="picker" id="picker">
+        <div class="picker-box"><span id="f-geo" style="display:contents"></span><input id="f-geo-q" placeholder="Search geosite.dat" autocomplete="off" spellcheck="false"></div>
+        <div class="picker-list" id="f-geo-list" hidden></div>
+      </div></div>
+      <div class="frow"><label class="mid">Layer</label><div>
+        <div class="radios" id="f-layer"><button type="button" data-v="L7">Layer 7</button><button type="button" data-v="L4">Layer 4</button></div>
+        <div class="info reveal" id="i-l7" style="margin-top:10px"><svg class="icon icon-16" style="color:var(--s2)"><use href="#i-route"></use></svg><div>The client gets the target's main address. HTTPS and HTTP to these domains are forwarded by name. Nothing else to set up.</div></div>
+        <div class="info reveal" id="i-l4" style="margin-top:10px" hidden><svg class="icon icon-16"><use href="#i-layers"></use></svg><div>For apps and games that don't use HTTPS.
+          <ol><li>A client asks for one of these domains.</li><li>The panel answers with this group's <b>pool IP</b> instead of the real IP.</li><li>Traffic to that pool IP on the ports below is forwarded to the real IP.</li></ol>
+          A port can belong to one group per pool IP. The panel checks this and picks a free pool IP for you.</div></div>
+      </div></div>
+      <div class="frow"><label for="f-fwd">Forward to</label><div><select class="select" id="f-fwd"></select></div></div>
+      <div class="frow reveal" id="r-ports"><label>Ports</label><div>
+        <div id="f-ports" class="prows"></div>
+        <button type="button" class="btn btn--ghost" id="f-port-add" style="margin-top:4px;padding-left:2px"><svg class="icon icon-14"><use href="#i-plus"></use></svg>Add port</button>
+      </div></div>
+      <div class="frow reveal" id="r-pool"><label for="f-pool">Pool IP</label><div>
+        <select class="select mono" id="f-pool"></select>
+        <div id="f-check"></div>
+      </div></div>
+    </div>
+    <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn btn--primary" id="f-save">Save</button></div>
+  </div>
+</div>
+
+<script src="assets/js/dns.js"></script>
+</body>
+</html>

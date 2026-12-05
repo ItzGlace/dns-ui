@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS-UI · Clients</title>
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/console.css">
+<link rel="stylesheet" href="assets/app.css">
+<style>
+.ips{ display:flex; flex-direction:column; gap:3px; font-family:var(--font-mono); font-size:calc(12.5px*var(--fs)); }
+.grp{ display:flex; gap:4px; flex-wrap:wrap; max-width:240px; }
+.use{ min-width:150px; }
+.use .meter{ height:5px; margin-top:5px; }
+.use span{ font-family:var(--font-mono); font-size:calc(12px*var(--fs)); }
+.off td{ opacity:.5; } .off td:first-child{ opacity:1; }
+.gate{ max-width:440px; margin:60px auto; text-align:center; display:flex; flex-direction:column; align-items:center; gap:10px; color:var(--text-2); font-size:calc(13px*var(--fs)); }
+.gate .icon{ width:32px; height:32px; color:var(--text-3); }
+.gate b{ color:var(--text); font-size:calc(15px*var(--fs)); }
+.two-in{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+@media (max-width:760px){
+  .lt td:nth-child(3),.lt td:nth-child(4){ flex:1 1 40%; }
+  .use{ min-width:0; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside data-rail="clients" data-links></aside>
+  <div class="main">
+    <header data-topbar></header>
+    <main class="content">
+      <div id="on">
+        <div class="head">
+          <h1>Clients</h1>
+          <div class="btn-row">
+            <label class="search"><svg class="icon icon-16"><use href="#i-search"></use></svg><input id="q" placeholder="Search name or IP" aria-label="Search clients"></label>
+            <button class="btn btn--primary" data-modal="m-client" data-new><svg class="icon icon-14"><use href="#i-plus"></use></svg>Add client</button>
+          </div>
+        </div>
+        <section class="c-card flush">
+          <table class="lt">
+            <thead><tr><th style="width:56px"></th><th>Name</th><th>IPs</th><th>DNS groups</th><th>Usage</th><th>After limit</th><th>Expires</th><th style="width:80px"></th></tr></thead>
+            <tbody id="rows"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
+          </table>
+        </section>
+      </div>
+      <div class="gate" id="gate" hidden>
+        <svg class="icon"><use href="#i-shield"></use></svg>
+        <b>Whitelist is off</b>
+        <span>The resolver is in public mode, so anyone can use it. Clients only apply when the whitelist is on.</span>
+        <a class="btn btn--primary" href="settings#general" style="text-decoration:none">Open Settings</a>
+      </div>
+          </main>
+  </div>
+</div>
+
+<div class="modal" id="m-client" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="c-title">
+    <div class="dialog-head"><h2 id="c-title">Add client</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body">
+      <div class="frow"><label class="mid">Enabled</label><div><label class="switch"><input type="checkbox" id="c-on" checked><i></i></label></div></div>
+      <div class="frow"><label for="c-name">Name</label><div><input class="input" id="c-name"></div></div>
+      <div class="frow"><label for="c-ips">IPs</label><div><textarea class="textarea mono" id="c-ips" rows="3" placeholder="5.112.44.10&#10;5.112.44.0/24"></textarea><div class="hint">IP or range, one per line.</div></div></div>
+      <div class="frow"><label class="mid">DNS groups</label><div>
+        <div class="radios" id="c-scope"><button type="button" data-v="all" class="on">All</button><button type="button" data-v="sel">Selected</button></div>
+        <div class="picker" id="picker" style="margin-top:8px" hidden>
+          <div class="picker-box"><span id="c-grp"></span><input id="c-grp-q" placeholder="Search groups" autocomplete="off"></div>
+          <div class="picker-list" id="c-grp-list" hidden></div>
+        </div>
+      </div></div>
+      <div class="frow"><label for="c-limit">Traffic limit</label><div><div class="input-group"><input class="input mono" id="c-limit" value="50"><span class="addon">GB</span></div><div class="hint">0 means no limit.</div></div></div>
+      <div class="frow"><label for="c-speed">Speed after limit</label><div><div class="input-group"><input class="input mono" id="c-speed" value="2"><span class="addon">Mbps</span></div><div class="hint">0 stops the client at the limit.</div></div></div>
+      <div class="frow"><label>Reset usage</label><div><select class="select" id="c-reset"><option value="never">Never</option><option value="month" selected>Every month</option><option value="week">Every week</option><option value="day">Every day</option></select></div></div>
+      <div class="frow"><label for="c-exp">Expires</label><div><input class="input mono" id="c-exp" type="date"></div></div>
+    </div>
+    <div class="dialog-foot"><button class="btn btn--ghost" id="c-reset-use" hidden><svg class="icon icon-14"><use href="#i-refresh"></use></svg>Reset usage</button><span style="flex:1"></span><button class="btn" data-close>Cancel</button><button class="btn btn--primary" id="c-save">Save</button></div>
+  </div>
+</div>
+
+<script src="assets/js/clients.js"></script>
+</body>
+</html>

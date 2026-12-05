@@ -19,6 +19,7 @@ import (
 type logReq struct {
 	Filter logs.Filter `json:"filter"`
 	Before int64       `json:"before"`
+	Offset int         `json:"offset"`
 	Limit  int         `json:"limit"`
 	Field  string      `json:"field"`
 	Format string      `json:"format"`
@@ -51,7 +52,7 @@ func (w *webServer) logList(rw http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
 	switch kind {
 	case "dns":
-		rows, next, err := w.p.Logs.ListDNS(in.Filter, in.Before, in.Limit)
+		rows, next, err := w.p.Logs.ListDNS(in.Filter, in.Before, in.Offset, in.Limit)
 		if err != nil {
 			writeErr(rw, 400, err.Error())
 			return
@@ -62,7 +63,7 @@ func (w *webServer) logList(rw http.ResponseWriter, r *http.Request) {
 		}
 		out["rows"], out["next"] = list, next
 	case "conn":
-		rows, next, err := w.p.Logs.ListConns(in.Filter, in.Before, in.Limit)
+		rows, next, err := w.p.Logs.ListConns(in.Filter, in.Before, in.Offset, in.Limit)
 		if err != nil {
 			writeErr(rw, 400, err.Error())
 			return
@@ -122,6 +123,12 @@ func (w *webServer) logLive(rw http.ResponseWriter, r *http.Request) {
 	var list []queryOut
 	if after == 0 {
 		qs := w.p.Logs.LastQueries(n)
+		if len(qs) < n {
+			// right after a restart the memory is empty: fill from the database
+			if db, _, err := w.p.Logs.ListDNS(logs.Filter{}, 0, 0, n); err == nil && len(db) > len(qs) {
+				qs = db
+			}
+		}
 		for i := len(qs) - 1; i >= 0; i-- {
 			list = append(list, qOut(qs[i]))
 		}
@@ -193,7 +200,7 @@ func (w *webServer) logExport(rw http.ResponseWriter, r *http.Request) {
 	for i := 0; i < 10000; i++ {
 		var next int64
 		if kind == "dns" {
-			rows, n, err := w.p.Logs.ListDNS(in.Filter, before, 2000)
+			rows, n, err := w.p.Logs.ListDNS(in.Filter, before, 0, 2000)
 			if err != nil {
 				break
 			}
@@ -209,7 +216,7 @@ func (w *webServer) logExport(rw http.ResponseWriter, r *http.Request) {
 			}
 			next = n
 		} else {
-			rows, n, err := w.p.Logs.ListConns(in.Filter, before, 2000)
+			rows, n, err := w.p.Logs.ListConns(in.Filter, before, 0, 2000)
 			if err != nil {
 				break
 			}

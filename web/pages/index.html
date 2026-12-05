@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS-UI · Overview</title>
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/console.css">
+<link rel="stylesheet" href="assets/app.css">
+<style>
+/* KPI ribbon right under the top bar */
+.ribbon{ display:flex; gap:0; background:var(--surface); border:1px solid var(--border); border-radius:12px; overflow:hidden; margin-bottom:12px; }
+.rb{ flex:1; padding:10px 16px; border-right:1px solid var(--border); min-width:0; }
+.rb:last-child{ border-right:none; }
+.rb .kpi-v{ font-size:calc(19px*var(--fs)); margin-top:2px; }
+.rb .spark{ height:18px; margin-top:4px; }
+@media (max-width:900px){ .ribbon{ flex-wrap:wrap; } .rb{ flex:1 0 33%; border-bottom:1px solid var(--border); } }
+
+.split{ display:grid; grid-template-columns:1fr; gap:12px; }
+@media (min-width:1150px){ .split{ grid-template-columns:minmax(0,1.7fr) minmax(330px,1fr); } }
+.left{ display:flex; flex-direction:column; }
+.left .c-card{ flex:1; display:flex; flex-direction:column; }
+
+/* per-second histogram of answers */
+.hist{ display:flex; align-items:flex-end; gap:2px; height:64px; margin:4px 0 12px; }
+.hist .col{ flex:1; display:flex; flex-direction:column-reverse; border-radius:2px; overflow:hidden; min-width:3px; }
+.hist .col i{ display:block; }
+.hist-legend{ display:flex; gap:14px; font-size:calc(11px*var(--fs)); color:var(--text-3); margin-top:-6px; margin-bottom:10px; }
+.hist-legend i{ display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+
+.log-head,.log-row{ display:grid; grid-template-columns:22px 64px 62px 108px minmax(0,1fr) 46px 130px 34px; gap:10px; align-items:center; padding:5px 8px; }
+.log-head{ font-family:var(--font-sans); font-size:calc(10.5px*var(--fs)); font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-3); border-bottom:1px solid var(--border); }
+.log-body{ flex:1 0 auto; overflow:hidden; }
+.log-row{ border-bottom:1px solid var(--border); }
+.log-row:hover{ background:var(--surface-2); }
+.mk{ width:4px; height:18px; border-radius:2px; background:var(--off); justify-self:center; }
+.mk.l7{ background:var(--s2); } .mk.l4{ background:var(--s3); }
+.svc{ font-family:var(--font-sans); font-size:calc(10.5px*var(--fs)); font-weight:700; color:var(--text-3); margin-left:6px; }
+
+.right{ display:flex; flex-direction:column; gap:12px; min-width:0; }
+.n-row{ display:grid; grid-template-columns:10px 62px 1fr 92px; gap:10px; align-items:center; padding:7px 0; font-size:calc(12px*var(--fs)); }
+.n-row + .n-row{ border-top:1px solid var(--border); }
+.n-row b{ font-weight:600; font-family:var(--font-mono); }
+.n-row .spark{ height:22px; }
+.n-row span{ font-family:var(--font-mono); text-align:right; color:var(--text-2); font-size:calc(11.5px*var(--fs)); }
+.leds{ display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+.mix{ display:flex; height:22px; border-radius:5px; overflow:hidden; margin:4px 0 8px; }
+.mix i{ display:flex; align-items:center; justify-content:center; color:#fff; font-size:calc(11px*var(--fs)); font-weight:700; font-style:normal; transition:width .6s ease; }
+.mix-leg{ display:flex; justify-content:space-between; font-size:calc(11.5px*var(--fs)); color:var(--text-2); }
+.mix-leg span{ display:inline-flex; align-items:center; gap:5px; }
+.mix-leg i{ width:9px; height:9px; border-radius:2px; }
+.sni-row{ display:grid; grid-template-columns:minmax(0,1fr) 110px 46px; gap:10px; align-items:center; padding:6px 0; font-size:calc(12px*var(--fs)); }
+.sni-row .mono{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sni-row .meter{ height:5px; }
+.sni-row b{ font-family:var(--font-mono); font-weight:600; text-align:right; }
+#dns-card .go{ display:inline-flex; align-items:center; gap:2px; color:var(--text-3); text-transform:none; letter-spacing:0; font-weight:600; text-decoration:none; transition:color var(--dur-fast); }
+#dns-card .go:hover{ color:var(--accent); }
+.ls{ display:grid; grid-template-columns:10px 40px 1fr auto; gap:10px; align-items:center; padding:6px 0; font-size:calc(12.5px*var(--fs)); }
+.ls + .ls{ border-top:1px solid var(--border); }
+.ls b{ font-weight:600; }
+.ls .mono{ font-size:calc(12.5px*var(--fs)); color:var(--text-2); }
+.ls .port{ color:var(--text); font-weight:600; text-align:right; }
+.ls .path{ grid-column:3 / -1; color:var(--text-3); font-size:calc(11.5px*var(--fs)); margin-top:-4px; }
+.ls.off{ color:var(--text-3); }
+@media (max-width:760px){
+  .rb{ flex:1 0 50%; }
+  .log-head{ display:none; }
+  .log-row{ grid-template-columns:4px auto auto minmax(0,1fr) auto; grid-template-areas:"mk t cc cl ms" "mk q q q an"; gap:3px 10px; padding:8px 4px; }
+  .log-row > :nth-child(1){ grid-area:mk; height:100%; }
+  .log-row > :nth-child(2){ grid-area:t; } .log-row > :nth-child(3){ grid-area:cc; } .log-row > :nth-child(4){ grid-area:cl; font-size:calc(12px*var(--fs)); }
+  .log-row > :nth-child(5){ grid-area:q; } .log-row > :nth-child(6){ display:none; } .log-row > :nth-child(7){ grid-area:an; text-align:right; } .log-row > :nth-child(8){ grid-area:ms; text-align:right; }
+  .log-row .svc{ display:none; }
+  .left .c-title{ flex-wrap:wrap; height:auto; }
+  .left .c-title .seg{ flex:1 1 100%; display:flex; }
+  .left .c-title .seg button{ flex:1; }
+}
+.scope{ display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:8px; font-size:calc(12px*var(--fs)); color:var(--text-3); }
+.scope > span{ margin-right:4px; }
+.sc{ display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); background:var(--surface); color:var(--text-2); font:inherit; font-size:calc(12px*var(--fs)); font-weight:600; padding:4px 10px; border-radius:99px; cursor:pointer; transition:background var(--dur-fast),border-color var(--dur-fast),color var(--dur-fast); }
+.sc:hover{ border-color:var(--border-strong); }
+.sc.on{ background:var(--accent-weak); border-color:var(--accent); color:var(--accent); }
+.sc i{ width:8px; height:8px; border-radius:2px; display:inline-block; }
+.sc .late{ color:var(--warn); font-weight:600; font-size:calc(11px*var(--fs)); }
+.rb{ position:relative; }
+.rb-sub{ font-size:calc(11px*var(--fs)); color:var(--text-3); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.share{ display:flex; height:4px; border-radius:2px; overflow:hidden; margin-top:7px; background:var(--surface-2); gap:1px; }
+.share i{ display:block; height:100%; transition:opacity var(--dur-fast); }
+.share i.dim{ opacity:.18; }
+.rb-tip{ position:absolute; left:12px; top:calc(100% - 4px); z-index:20; min-width:200px; background:var(--surface); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow-md); padding:8px 10px; font-size:calc(12px*var(--fs)); display:none; }
+.rb:hover .rb-tip{ display:block; animation:drop .14s ease; }
+.rb-tip div{ display:flex; align-items:center; gap:8px; padding:3px 0; }
+.rb-tip div i{ width:8px; height:8px; border-radius:2px; }
+.rb-tip div span{ flex:1; color:var(--text-2); }
+.rb-tip div b{ font-family:var(--font-mono); font-weight:600; }
+.rb-tip .tot{ border-top:1px solid var(--border); margin-top:4px; padding-top:6px; }
+.rb-tip small{ display:block; color:var(--warn); margin-top:4px; }
+.ribbon{ overflow:visible; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside data-rail="overview" data-links></aside>
+  <div class="main">
+    <header data-topbar></header>
+    <main class="content">
+      <div class="scope" id="scope" role="group" aria-label="Servers in the stats"></div>
+      <div class="ribbon" id="ribbon"></div>
+
+      <div class="split">
+        <div class="left">
+          <div class="c-card">
+            <div class="c-title"><span class="live"><span class="dot dot--ok dot--live"></span>Live DNS queries</span><span class="seg" id="lseg"><button class="on" data-v="">All</button><button data-v="px">Proxied</button><button data-v="L7">L7</button><button data-v="L4">L4</button><button data-v="DIRECT">Direct</button></span></div>
+            <div class="hist" id="hist"></div>
+            <div class="hist-legend"><span><i style="background:var(--s2)"></i>L7</span><span><i style="background:var(--s3)"></i>L4</span><span><i style="background:var(--off)"></i>direct</span><span style="margin-left:auto" class="num">one bar = 1 s</span></div>
+            <div class="log log-head"><span></span><span>Time</span><span>Country</span><span>Client</span><span>Query</span><span>Type</span><span>Answer</span><span>ms</span></div>
+            <div class="log log-body" id="log"></div>
+            <div id="log-pg"></div>
+          </div>
+        </div>
+
+        <div class="right">
+          <div class="c-card" id="dns-card">
+            <div class="c-title">DNS server <a class="go" href="settings#dns">Settings<svg class="icon icon-14"><use href="#i-chev"></use></svg></a></div>
+            <div id="lsn"></div>
+            <div class="svc-ctl" data-svc>
+              <span class="svc-st"><span class="dot"></span><span data-svc-text>…</span></span>
+              <button type="button" class="btn" data-svc-restart><svg class="icon icon-14"><use href="#i-refresh"></use></svg>Restart</button>
+              <button type="button" class="btn btn--danger" data-svc-stop><svg class="icon icon-14"><use href="#i-stop"></use></svg><span>Stop</span></button>
+            </div>
+          </div>
+          <div class="c-card">
+            <div class="c-title" id="host-t">Host <span></span></div>
+            <div id="host"></div>
+          </div>
+          <div class="c-card">
+            <div class="c-title">Nodes <span id="nodes-t"></span></div>
+            <div id="nodes"></div>
+          </div>
+          <div class="c-card">
+            <div class="c-title">Answer mix · last 5 min <span id="mix-t"></span></div>
+            <div class="mix" id="mix"><i style="width:0;background:var(--s2)"></i><i style="width:0;background:var(--s3)"></i><i style="width:100%;background:var(--off)"></i></div>
+            <div class="mix-leg"><span><i style="background:var(--s2)"></i>L7 proxy</span><span><i style="background:var(--s3)"></i>L4 pool</span><span><i style="background:var(--off)"></i>direct</span></div>
+            <div class="divider"></div>
+            <div class="kv"><span class="kv-label">Upstream p50 / p95</span><span class="kv-value mono" id="mix-up">-</span></div>
+            <div class="kv"><span class="kv-label">NXDOMAIN</span><span class="kv-value mono" id="mix-nx">-</span></div>
+          </div>
+          <div class="c-card">
+            <div class="c-title">Top SNI · 1h</div>
+            <div id="sni"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+<div class="modal" id="m-stop" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="stop-t" style="max-width:420px">
+    <div class="dialog-head"><h2 id="stop-t">Stop the DNS server?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body"><p class="c-sub" style="font-size:calc(13px*var(--fs));color:var(--text-2);margin-bottom:12px">Every client loses DNS until you start it again, and proxied apps stop working. The panel and nodes keep running.</p></div>
+    <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn btn--danger-solid" data-svc-confirm data-close>Stop DNS server</button></div>
+  </div>
+</div>
+<script src="assets/js/overview.js"></script>
+</body>
+</html>

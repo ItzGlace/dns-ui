@@ -262,9 +262,9 @@ func (l *Logs) tablesIn(k kind, f Filter, before int64) []string {
 
 // ListDNS returns up to limit queries older than before (0 = newest), newest first, and the
 // cursor for the next page (0 when there is none).
-func (l *Logs) ListDNS(f Filter, before int64, limit int) ([]Query, int64, error) {
+func (l *Logs) ListDNS(f Filter, before int64, offset, limit int) ([]Query, int64, error) {
 	var out []Query
-	next, err := l.list(dnsKind, f, before, limit, func(sc scanner) error {
+	next, err := l.list(dnsKind, f, before, offset, limit, func(sc scanner) error {
 		var q Query
 		var cache int
 		if err := sc.Scan(&q.ID, &q.TS, &q.Client, &q.CC, &q.Name, &q.Type, &q.GroupID, &q.NodeID, &q.Layer, &q.Rcode, &cache, &q.Answer, &q.MS, &q.Proto); err != nil {
@@ -278,9 +278,9 @@ func (l *Logs) ListDNS(f Filter, before int64, limit int) ([]Query, int64, error
 }
 
 // ListConns is ListDNS for connections.
-func (l *Logs) ListConns(f Filter, before int64, limit int) ([]Conn, int64, error) {
+func (l *Logs) ListConns(f Filter, before int64, offset, limit int) ([]Conn, int64, error) {
 	var out []Conn
-	next, err := l.list(connKind, f, before, limit, func(sc scanner) error {
+	next, err := l.list(connKind, f, before, offset, limit, func(sc scanner) error {
 		var c Conn
 		if err := sc.Scan(&c.ID, &c.TS, &c.End, &c.Layer, &c.Client, &c.CC, &c.Dest, &c.Port, &c.Proto, &c.NodeID, &c.GroupID, &c.Pool, &c.Up, &c.Down, &c.Result); err != nil {
 			return err
@@ -293,7 +293,7 @@ func (l *Logs) ListConns(f Filter, before int64, limit int) ([]Conn, int64, erro
 
 type scanner interface{ Scan(...any) error }
 
-func (l *Logs) list(k kind, f Filter, before int64, limit int, row func(scanner) error) (int64, error) {
+func (l *Logs) list(k kind, f Filter, before int64, offset, limit int, row func(scanner) error) (int64, error) {
 	if limit <= 0 || limit > 5000 {
 		limit = 50
 	}
@@ -304,14 +304,27 @@ func (l *Logs) list(k kind, f Filter, before int64, limit int, row func(scanner)
 	got := 0
 	var last int64
 	for _, t := range l.tablesIn(k, f, before) {
-		q := "SELECT " + k.cols + " FROM " + k.from(t) + " WHERE " + w
+		cond := " WHERE " + w
 		a := append([]any{}, args...)
 		if before > 0 {
-			q += " AND t.id<?"
+			cond += " AND t.id<?"
 			a = append(a, before)
 		}
-		q += " ORDER BY t.id DESC LIMIT ?"
-		a = append(a, limit+1-got)
+		// page jumps: skip whole day tables first, then the rest inside one
+		if offset > 0 {
+			var n int
+			cq := "SELECT COUNT(*) FROM (SELECT 1 FROM " + k.from(t) + cond + " LIMIT ?)"
+			if err := l.db.R.QueryRow(cq, append(append([]any{}, a...), offset+1)...).Scan(&n); err != nil {
+				return 0, err
+			}
+			if n <= offset {
+				offset -= n
+				continue
+			}
+		}
+		q := "SELECT " + k.cols + " FROM " + k.from(t) + cond + " ORDER BY t.id DESC LIMIT ? OFFSET ?"
+		a = append(a, limit+1-got, offset)
+		offset = 0
 		rows, err := l.db.R.Query(q, a...)
 		if err != nil {
 			return 0, err

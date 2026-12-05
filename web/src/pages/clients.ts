@@ -1,0 +1,104 @@
+import { $, bytes, closeModals, confirmBox, del, esc, fail, flag, get, icon, openModal, patch, post, put, start, toast } from '../common';
+
+interface Group { id: number; name: string }
+interface Client {
+  id: number; name: string; enabled: boolean; ips: string[]; ccs: string[]; all_groups: boolean; groups: number[];
+  limit_gb: number; speed_mbps: number; reset: string; expires: string; used_bytes: number; blocked: boolean; throttled: boolean;
+}
+
+start(async st => {
+  if (st && !st.whitelist) { $('on').hidden = true; $('gate').hidden = false; return; }
+  let groups: Group[] = [], clients: Client[] = [];
+  const gname = (id: number) => (groups.find(g => g.id === id) || { name: '#' + id }).name;
+
+  function row(c: Client, i: number): string {
+    const lim = c.limit_gb * 1e9, over = c.limit_gb > 0 && c.used_bytes >= lim;
+    const pct = c.limit_gb > 0 ? Math.min(100, c.used_bytes / lim * 100) : 0;
+    const exp = c.expires ? c.expires : 'never';
+    const expired = c.expires && new Date(c.expires + 'T23:59:59') < new Date();
+    return '<tr class="' + (c.enabled ? '' : 'off') + '"><td><label class="switch"><input type="checkbox" data-toggle="' + c.id + '" ' + (c.enabled ? 'checked' : '') + ' aria-label="Enable ' + esc(c.name) + '"><i></i></label></td>'
+      + '<td><b style="font-weight:600">' + esc(c.name) + '</b>' + (c.blocked && c.enabled ? ' <span class="badge" style="background:var(--error-weak);color:var(--error)">stopped</span>' : c.throttled ? ' <span class="badge" style="background:var(--warn-weak);color:var(--warn)">throttled</span>' : '') + '</td>'
+      + '<td><div class="ips">' + c.ips.map((ip, j) => '<span class="ip">' + flag(c.ccs[j]) + esc(ip) + '</span>').join('') + '</div></td>'
+      + '<td><div class="grp">' + (c.all_groups ? '<span class="tag tag--dns">All</span>' : c.groups.map(g => '<span class="tag">' + esc(gname(g)) + '</span>').join('')) + '</div></td>'
+      + '<td><div class="use"><span' + (over ? ' style="color:var(--warn)"' : '') + '>' + bytes(c.used_bytes) + ' / ' + (c.limit_gb ? c.limit_gb + ' GB' : '∞') + '</span>' + (c.limit_gb ? '<div class="meter' + (over ? ' meter--warn' : '') + '"><i style="width:' + pct + '%"></i></div>' : '') + '</div></td>'
+      + '<td class="mono muted">' + (c.limit_gb ? (c.speed_mbps ? c.speed_mbps + ' Mbps' : 'stopped') : '') + '</td>'
+      + '<td class="mono muted"' + (expired ? ' style="color:var(--error)"' : '') + '>' + esc(exp) + '</td>'
+      + '<td class="r"><button class="icon-btn" data-edit="' + i + '" aria-label="Edit">' + icon('i-edit', 'icon-16') + '</button><button class="icon-btn danger" data-del="' + i + '" aria-label="Delete">' + icon('i-trash', 'icon-16') + '</button></td></tr>';
+  }
+  function draw() {
+    const q = $<HTMLInputElement>('q').value.trim().toLowerCase();
+    const list = clients.map((c, i) => [c, i] as [Client, number]).filter(([c]) => !q || c.name.toLowerCase().includes(q) || c.ips.some(ip => ip.includes(q)));
+    $('rows').innerHTML = list.length ? list.map(([c, i]) => row(c, i)).join('')
+      : '<tr><td colspan="8" class="empty">' + (clients.length ? 'No client matches' : 'No clients yet. Add one with the IPs it uses.') + '</td></tr>';
+  }
+  async function load() {
+    [groups, clients] = await Promise.all([get<Group[]>('groups'), get<Client[]>('clients')]);
+    draw();
+  }
+  await load();
+  $('q').addEventListener('input', draw);
+
+  // editor
+  let self: Client | null = null, grp: number[] = [], scope = 'all';
+  function drawScope() { $('c-scope').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.getAttribute('data-v') === scope)); $('picker').hidden = scope !== 'sel'; }
+  function drawGrp() { $('c-grp').innerHTML = grp.map(g => '<span class="ptag" style="font-family:inherit">' + esc(gname(g)) + '<button type="button" data-rm="' + g + '" aria-label="Remove">' + icon('i-x', 'icon-14') + '</button></span>').join(''); }
+  function drawList() {
+    const q = $<HTMLInputElement>('c-grp-q').value.trim().toLowerCase();
+    const hits = groups.filter(g => grp.indexOf(g.id) < 0 && (!q || g.name.toLowerCase().includes(q)));
+    $('c-grp-list').innerHTML = hits.length ? hits.map(g => '<div data-add="' + g.id + '" style="font-family:inherit">' + esc(g.name) + '</div>').join('') : '<div><small>' + (groups.length ? 'No group matches' : 'No DNS groups yet') + '</small></div>';
+  }
+  const v = (id: string) => $<HTMLInputElement>(id);
+  function fill(c: Client | null) {
+    self = c;
+    $('c-title').textContent = c ? 'Edit client' : 'Add client';
+    v('c-on').checked = c ? c.enabled : true; v('c-name').value = c ? c.name : '';
+    $<HTMLTextAreaElement>('c-ips').value = c ? c.ips.join('\n') : '';
+    grp = c ? c.groups.slice() : []; scope = c && !c.all_groups ? 'sel' : 'all';
+    v('c-limit').value = String(c ? c.limit_gb : 50); v('c-speed').value = String(c ? c.speed_mbps : 2);
+    $<HTMLSelectElement>('c-reset').value = c ? c.reset : 'month';
+    v('c-exp').value = c ? c.expires : '';
+    $('c-reset-use').hidden = !c;
+    drawScope(); drawGrp();
+  }
+  document.addEventListener('click', async e => {
+    const t = e.target as HTMLElement;
+    const ed = t.closest('[data-edit]'); if (ed) { fill(clients[+ed.getAttribute('data-edit')!]); openModal('m-client'); return; }
+    const dl = t.closest('[data-del]');
+    if (dl) {
+      const c = clients[+dl.getAttribute('data-del')!];
+      if (await confirmBox('Delete ' + c.name + '?', 'Its IPs can no longer use the resolver.')) {
+        try { await del('clients/' + c.id); toast(c.name + ' deleted'); await load(); } catch (er) { fail(er); }
+      }
+      return;
+    }
+    if (t.closest('[data-new]')) fill(null);
+    const sb = t.closest('#c-scope button'); if (sb) { scope = sb.getAttribute('data-v')!; drawScope(); return; }
+    const add = t.closest('[data-add]'); if (add) { grp.push(+add.getAttribute('data-add')!); v('c-grp-q').value = ''; drawGrp(); drawList(); return; }
+    const rm = t.closest('[data-rm]'); if (rm) { grp.splice(grp.indexOf(+rm.getAttribute('data-rm')!), 1); drawGrp(); return; }
+    if (!t.closest('#picker')) $('c-grp-list').hidden = true;
+  });
+  document.addEventListener('change', async e => {
+    const t = e.target as HTMLInputElement, id = t.getAttribute('data-toggle'); if (!id) return;
+    try { await patch('clients/' + id, { enabled: t.checked }); await load(); } catch (er) { fail(er); t.checked = !t.checked; }
+  });
+  v('c-grp-q').addEventListener('focus', () => { drawList(); $('c-grp-list').hidden = false; });
+  v('c-grp-q').addEventListener('input', () => { drawList(); $('c-grp-list').hidden = false; });
+  $('c-save').addEventListener('click', async () => {
+    const body = {
+      name: v('c-name').value, enabled: v('c-on').checked,
+      ips: $<HTMLTextAreaElement>('c-ips').value.split(/[\s,]+/).filter(Boolean),
+      all_groups: scope === 'all', groups: scope === 'all' ? [] : grp,
+      limit_gb: +v('c-limit').value || 0, speed_mbps: +v('c-speed').value || 0,
+      reset: $<HTMLSelectElement>('c-reset').value, expires: v('c-exp').value,
+    };
+    if (scope === 'sel' && !grp.length) { toast('Pick at least one DNS group, or choose All.', 'err'); return; }
+    try {
+      await (self ? put('clients/' + self.id, body) : post('clients', body));
+      closeModals(); toast(body.name + ' saved'); await load();
+    } catch (er) { fail(er); }
+  });
+  $('c-reset-use').addEventListener('click', async () => {
+    if (!self) return;
+    try { await post('clients/' + self.id + '/reset'); closeModals(); toast('Usage of ' + self.name + ' reset'); await load(); } catch (er) { fail(er); }
+  });
+});

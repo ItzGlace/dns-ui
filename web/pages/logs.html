@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS-UI · Logs</title>
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/console.css">
+<link rel="stylesheet" href="assets/app.css">
+<style>
+.top-tabs{ margin-bottom:12px; }
+.ins{ display:grid; grid-template-columns:1fr; gap:12px; }
+
+.log-head,.log-row{ display:grid; grid-template-columns:64px 64px 108px minmax(0,1fr) 110px 130px 36px; gap:10px; align-items:center; padding:6px 10px; }
+.log-head{ font-family:var(--font-sans); font-size:calc(10.5px*var(--fs)); font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-3); border-bottom:1px solid var(--border); }
+.log-body{ overflow:hidden; }
+.log-row{ border-radius:7px; }
+.log-row:hover{ background:var(--surface-2); }
+.log-row.sel{ background:var(--accent-weak); border-color:var(--accent); }
+.svc{ font-family:var(--font-sans); font-size:calc(11px*var(--fs)); font-weight:600; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.fv{ cursor:pointer; border-radius:4px; transition:background var(--dur-fast),box-shadow var(--dur-fast); }
+.fv:hover{ background:var(--accent-weak); box-shadow:0 0 0 3px var(--accent-weak); }
+.rc{ color:var(--error); }
+.t.slow{ color:var(--warn); font-weight:700; }
+.log-empty{ padding:40px 12px; text-align:center; color:var(--text-3); font-family:var(--font-sans); font-size:calc(13px*var(--fs)); }
+.retention{ font-size:calc(11.5px*var(--fs)); color:var(--text-3); display:inline-flex; gap:6px; align-items:center; }
+.retention{ text-decoration:none; } .retention:hover{ color:var(--text); }
+.dt.static tbody tr{ cursor:default; }
+.dt td{ white-space:nowrap; }
+.dt td.wrap{ white-space:normal; }
+.lvl{ font-family:var(--font-mono); font-size:calc(11px*var(--fs)); font-weight:700; padding:1px 6px; border-radius:5px; }
+.lvl.info{ background:var(--info-weak); color:var(--info); } .lvl.warn{ background:var(--warn-weak); color:var(--warn); }
+.lvl.error{ background:var(--error-weak); color:var(--error); } .lvl.debug{ background:var(--off-weak); color:var(--off); }
+.syslog{ font-family:var(--font-mono); font-size:calc(12px*var(--fs)); }
+.syslog .ln{ display:grid; grid-template-columns:150px 58px 90px minmax(0,1fr); gap:10px; padding:5px 4px; border-bottom:1px dashed var(--border); align-items:baseline; }
+.syslog .ln:last-child{ border-bottom:0; }
+.syslog .ts{ color:var(--text-3); } .syslog .cmp{ color:var(--accent); } .syslog .msg{ word-break:break-word; }
+@media (max-width:760px){
+  .log-head{ display:none; }
+  .log-row{ grid-template-columns:auto auto minmax(0,1fr) auto; grid-template-areas:"t cc cl ms" "q q q an"; gap:3px 10px; padding:8px 2px; border-bottom:1px solid var(--border); border-radius:0; }
+  .log-row > :nth-child(1){ grid-area:t; } .log-row > :nth-child(2){ grid-area:cc; } .log-row > :nth-child(3){ grid-area:cl; font-size:calc(12px*var(--fs)); }
+  .log-row > :nth-child(4){ grid-area:q; } .log-row > :nth-child(5){ display:none; } .log-row > :nth-child(6){ grid-area:an; text-align:right; } .log-row > :nth-child(7){ grid-area:ms; text-align:right; }
+  .syslog .ln{ grid-template-columns:auto auto 1fr; } .syslog .ln .msg{ grid-column:1 / -1; } .syslog .ts{ font-size:calc(11px*var(--fs)); }
+  .head .retention{ display:none; }
+  .head .btn-row{ width:auto; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside data-rail="logs" data-links></aside>
+  <div class="main">
+    <header data-topbar></header>
+    <main class="content">
+      <div class="head">
+        <h1>Logs</h1>
+        <div class="btn-row">
+          <a class="retention" id="retention" href="settings#general" title="Change in Settings > General"><svg class="icon icon-14"><use href="#i-db"></use></svg><span id="ret-t">-</span></a>
+          <div class="menu-wrap"><button class="btn" id="exp-btn" aria-haspopup="menu" aria-expanded="false"><svg class="icon icon-14"><use href="#i-download"></use></svg>Export</button>
+            <div class="menu" id="exp-menu" role="menu" hidden>
+              <div class="lbl" id="exp-lbl">DNS queries</div>
+              <button role="menuitem" data-exp="csv"><svg class="icon icon-16"><use href="#i-file"></use></svg>CSV<small id="exp-n1"></small></button>
+              <button role="menuitem" data-exp="json"><svg class="icon icon-16"><use href="#i-file"></use></svg>JSON<small id="exp-n2"></small></button>
+            </div></div>
+        </div>
+      </div>
+
+      <div class="tabs top-tabs" role="tablist" id="tabs">
+        <button class="tab on" data-t="dns"><svg class="icon icon-14"><use href="#i-globe"></use></svg>DNS queries <b id="n-dns"></b></button>
+        <button class="tab" data-t="conn"><svg class="icon icon-14"><use href="#i-route"></use></svg>Connections <b id="n-conn"></b></button>
+        <button class="tab" data-t="audit"><svg class="icon icon-14"><use href="#i-shield"></use></svg>Panel audit <b id="n-audit"></b></button>
+        <button class="tab" data-t="sys"><svg class="icon icon-14"><use href="#i-terminal"></use></svg>System <b id="n-sys"></b></button>
+      </div>
+
+      <!-- DNS queries -->
+      <div class="pane on" data-p="dns">
+        <div class="ins">
+          <section class="c-card" id="stream">
+            <div class="c-title">
+              <span class="live" id="live-t"><span class="dot dot--ok dot--live"></span>Live queries</span>
+            </div>
+            <div id="dns-f" class="filters"></div>
+            <div class="log log-head"><span>Time</span><span>Country</span><span>Client</span><span>Query</span><span>Group</span><span>Answer</span><span>ms</span></div>
+            <div class="log log-body" id="log"></div>
+            <div id="log-pg"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Connections -->
+      <div class="pane" data-p="conn">
+        <section class="c-card">
+          <div id="conn-f" class="filters"></div>
+          <div class="tscroll"><table class="dt static">
+            <thead><tr><th>Started</th><th>Layer</th><th>Country</th><th>Client</th><th>Destination</th><th>Node / slot</th><th class="r">Duration</th><th class="r">Sent / recv</th><th>Result</th></tr></thead>
+            <tbody id="conn-rows"></tbody>
+          </table></div>
+          <div id="conn-pg"></div>
+        </section>
+      </div>
+
+      <!-- Panel audit -->
+      <div class="pane" data-p="audit">
+        <section class="c-card">
+          <div class="toolbar">
+            <label class="search"><svg class="icon icon-16"><use href="#i-search"></use></svg><input id="au-q" placeholder="Search events" aria-label="Search audit"></label>
+            <span id="au-chips"></span>
+          </div>
+          <div class="tscroll"><table class="dt static">
+            <thead><tr><th>Time</th><th>Event</th><th>Details</th><th>Country</th><th>From</th><th>Result</th></tr></thead>
+            <tbody id="audit-rows"></tbody>
+          </table></div>
+          <div id="audit-pg"></div>
+        </section>
+      </div>
+
+      <!-- System -->
+      <div class="pane" data-p="sys">
+        <section class="c-card">
+          <div class="toolbar">
+            <label class="search"><svg class="icon icon-16"><use href="#i-search"></use></svg><input id="sy-q" placeholder="Search messages" aria-label="Search system log"></label>
+            <span id="sy-chips"></span>
+            <span class="spacer"></span>
+            <select class="select" style="width:auto" aria-label="Component" id="sy-comp"><option value="">All components</option></select>
+          </div>
+          <div class="syslog" id="sys-rows"></div>
+          <div id="sys-pg"></div>
+        </section>
+      </div>
+
+    </main>
+  </div>
+</div>
+<script src="assets/js/logs.js"></script>
+</body>
+</html>

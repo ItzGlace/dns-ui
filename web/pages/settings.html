@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS-UI · Settings</title>
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/console.css">
+<link rel="stylesheet" href="assets/app.css">
+<style>
+.spane{ display:none; } .spane.on{ display:block; }
+.vtabs{ top:76px; }
+.cert{ display:flex; align-items:center; gap:12px; padding:14px 0; }
+.cert .icon{ width:22px; height:22px; color:var(--text-2); }
+.cert b{ font-size:calc(14px*var(--fs)); font-weight:600; display:block; font-family:var(--font-mono); }
+.cert small{ font-size:calc(12px*var(--fs)); color:var(--text-3); }
+.cert .pill{ margin-left:auto; }
+.geo-file{ font-family:var(--font-mono); font-size:calc(13px*var(--fs)); }
+.tok{ font-family:var(--font-mono); font-size:calc(12.5px*var(--fs)); }
+.lt.inset th:first-child,.lt.inset td:first-child{ padding-left:0; } .lt.inset th:last-child,.lt.inset td:last-child{ padding-right:0; }
+.lsn td{ padding:8px 10px; } .lsn td:first-child{ width:150px; }
+.lsn td b{ display:block; font-size:calc(13px*var(--fs)); font-weight:600; } .lsn td small{ display:block; font-size:calc(11.5px*var(--fs)); color:var(--text-3); }
+.lsn .input{ min-height:32px; padding:5px 9px; }
+.lsn td:nth-child(2){ width:220px; } .lsn td:nth-child(3){ width:96px; } .lsn td:nth-child(4){ width:150px; }
+.upd{ display:flex; align-items:center; gap:18px; padding:16px 0; flex-wrap:wrap; }
+.upd small{ display:block; font-size:calc(10.5px*var(--fs)); font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-3); }
+.upd b{ display:block; font-size:calc(20px*var(--fs)); font-weight:600; margin:2px 0; }
+.upd span{ font-size:calc(11.5px*var(--fs)); color:var(--text-3); }
+.notes{ list-style:disc; padding:0 0 12px 20px; font-size:calc(13px*var(--fs)); color:var(--text-2); line-height:1.8; }
+.upd-steps{ list-style:none; padding:0; margin:0 0 12px; display:flex; flex-direction:column; gap:8px; font-size:calc(13px*var(--fs)); }
+.upd-steps li{ display:flex; align-items:center; gap:10px; color:var(--text-3); }
+.upd-steps li::before{ content:''; width:16px; height:16px; border-radius:50%; border:2px solid var(--border-strong); flex-shrink:0; box-sizing:border-box; }
+.upd-steps li.now{ color:var(--text); font-weight:600; } .upd-steps li.now::before{ border-color:var(--accent); border-top-color:transparent; animation:spin .8s linear infinite; }
+.upd-steps li.done{ color:var(--text-2); } .upd-steps li.done::before{ background:var(--text-2); border-color:var(--text-2); }
+.ro{ display:flex; gap:6px; width:100%; }
+.ro .input{ color:var(--text-2); }
+[data-when]{ }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside data-rail="settings" data-links></aside>
+  <div class="main">
+    <header data-topbar></header>
+    <main class="content">
+      <div class="head"><h1>Settings</h1></div>
+      <div class="settings">
+        <nav class="vtabs" aria-label="Settings sections" id="vtabs">
+          <button class="vtab" data-tab="general"><svg class="icon icon-16"><use href="#i-sliders"></use></svg>General</button>
+          <button class="vtab" data-tab="ssl"><svg class="icon icon-16"><use href="#i-lock"></use></svg>SSL</button>
+          <button class="vtab" data-tab="dns"><svg class="icon icon-16"><use href="#i-globe"></use></svg>DNS Server</button>
+          <button class="vtab" data-tab="geo"><svg class="icon icon-16"><use href="#i-map"></use></svg>Geo files</button>
+          <button class="vtab" data-tab="backup"><svg class="icon icon-16"><use href="#i-archive"></use></svg>Backup</button>
+          <button class="vtab" data-tab="telegram"><svg class="icon icon-16"><use href="#i-send"></use></svg>Telegram</button>
+          <button class="vtab" data-tab="api"><svg class="icon icon-16"><use href="#i-key"></use></svg>API</button>
+          <button class="vtab" data-tab="account"><svg class="icon icon-16"><use href="#i-user"></use></svg>Account</button>
+          <button class="vtab" data-tab="update"><svg class="icon icon-16"><use href="#i-download"></use></svg>Update<span class="badge" id="up-badge" style="background:var(--info-weak);color:var(--info);margin-left:auto" hidden>new</span></button>
+        </nav>
+
+        <div>
+          <!-- GENERAL -->
+          <section class="spane" data-pane="general">
+            <div class="set-card">
+              <div class="set-title">Panel</div>
+              <div class="set-row"><div><b>Listen IP</b><small>Empty listens on every address.</small></div><div class="ctl"><input class="input mono" id="g-ip" placeholder="0.0.0.0"></div></div>
+              <div class="set-row"><div><b>Port</b></div><div class="ctl"><input class="input mono" id="g-port"></div></div>
+              <div class="set-row"><div><b>URI path</b><small>Must start and end with /.</small></div><div class="ctl"><input class="input mono" id="g-path"></div></div>
+              <div class="set-row"><div><b>Domain</b><small>Used for SSL and node links.</small></div><div class="ctl"><input class="input mono" id="g-domain" placeholder="panel.example.com"></div></div>
+              <div class="set-foot"><button class="btn btn--primary" data-save="general">Save</button></div>
+            </div>
+            <div class="set-card">
+              <div class="set-title">Access</div>
+              <div class="set-row"><div><b>Whitelist</b><small>On: only IPs added in Clients can use the resolver. Off: public mode, anyone can.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="wl" aria-label="Whitelist"><i></i></label></div></div>
+              <div class="set-row" data-public><div><b>Traffic limit per IP</b><small>Public mode. 0 means no limit.</small></div><div class="ctl"><div class="input-group" style="width:100%"><input class="input mono" id="g-plimit"><span class="addon">GB / month</span></div></div></div>
+              <div class="set-row" data-public><div><b>Speed after limit</b><small>Public mode.</small></div><div class="ctl"><div class="input-group" style="width:100%"><input class="input mono" id="g-pspeed"><span class="addon">Mbps</span></div></div></div>
+              <div class="set-foot"><button class="btn btn--primary" data-save="general">Save</button></div>
+            </div>
+            <div class="set-card">
+              <div class="set-title">Logs</div>
+              <div class="set-row"><div><b>Delete logs older than 1 month</b><small id="ret-note">Keeps the database small. Turn off to keep every log forever.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="ret" checked aria-label="Delete logs older than 1 month"><i></i></label></div></div>
+              <div class="set-row"><div><b>Database size</b><small>DNS queries, connections, audit and system logs in dns-ui.db</small></div><div class="ctl"><span class="mono" style="font-size:calc(12.5px*var(--fs));color:var(--text-2)" id="ret-size">-</span></div></div>
+            </div>
+          </section>
+
+          <!-- SSL -->
+          <section class="spane" data-pane="ssl">
+            <div class="set-card">
+              <div class="cert"><svg class="icon"><use href="#i-lock"></use></svg><div><b id="cert-name">No certificate</b><small id="cert-sub">The panel runs on plain HTTP until it has one.</small></div><span class="pill pill--off" id="cert-pill">HTTP</span></div>
+            </div>
+            <div class="set-card">
+              <div class="set-row"><div><b>Method</b></div><div class="ctl"><select class="select" id="ssl-m"><option value="none">None (HTTP)</option><option value="http">Let's Encrypt (HTTP)</option><option value="cf">Let's Encrypt (Cloudflare token)</option><option value="custom">Custom certificate</option></select></div></div>
+              <div class="set-row" data-ssl="http cf"><div><b>Email</b><small>For expiry notices from Let's Encrypt.</small></div><div class="ctl"><input class="input mono" id="ssl-email" placeholder="admin@example.com"></div></div>
+              <div class="set-row" data-ssl="http"><div><b>HTTP port</b><small>Port 80 must reach this server while the certificate is issued.</small></div><div class="ctl"><input class="input mono" id="ssl-port"></div></div>
+              <div class="set-row" data-ssl="cf"><div><b>Cloudflare API token</b><small>Zone DNS edit permission.</small></div><div class="ctl"><input class="input mono" type="password" id="ssl-cf" autocomplete="off"></div></div>
+              <div class="set-row" data-ssl="custom"><div><b>Certificate path</b></div><div class="ctl"><input class="input mono" id="ssl-cert"></div></div>
+              <div class="set-row" data-ssl="custom"><div><b>Key path</b></div><div class="ctl"><input class="input mono" id="ssl-key"></div></div>
+              <div class="set-row" data-ssl="http cf"><div><b>Auto renew</b></div><div class="ctl"><label class="switch"><input type="checkbox" id="ssl-renew" aria-label="Auto renew"><i></i></label></div></div>
+              <div class="set-foot"><button class="btn" data-save="ssl">Save</button><button class="btn btn--primary" id="ssl-go">Get certificate</button></div>
+            </div>
+          </section>
+
+          <!-- DNS -->
+          <section class="spane" data-pane="dns">
+            <div class="set-card">
+              <div class="set-title">Service</div>
+              <div class="svc-ctl" data-svc style="border-top:0;margin-top:0;padding:4px 0 14px">
+                <span class="svc-st"><span class="dot"></span><span data-svc-text>…</span></span>
+                <button type="button" class="btn" data-svc-restart><svg class="icon icon-14"><use href="#i-refresh"></use></svg>Restart</button>
+                <button type="button" class="btn btn--danger" data-svc-stop><svg class="icon icon-14"><use href="#i-stop"></use></svg><span>Stop</span></button>
+              </div>
+            </div>
+            <div class="set-card">
+              <div class="set-title">Listeners</div>
+              <table class="lt inset lsn">
+                <thead><tr><th>Protocol</th><th>Listen IP</th><th>Port</th><th></th><th class="r">Enabled</th></tr></thead>
+                <tbody id="lsn"></tbody>
+              </table>
+              <p class="help" style="padding:4px 0 12px">0.0.0.0 listens on every address. DoT and DoH use the panel certificate; DoH port 0 shares the panel port.</p>
+            </div>
+            <div class="set-card">
+              <div class="set-title">Resolving</div>
+              <div class="set-row" style="align-items:flex-start"><div><b>Upstream servers</b><small>Used for everything not in a DNS group. One per line: 9.9.9.9, tls://8.8.8.8, https://1.1.1.1/dns-query</small></div><div class="ctl"><textarea class="textarea mono" rows="3" id="d-ups"></textarea></div></div>
+              <div class="set-row"><div><b>Cache</b></div><div class="ctl"><label class="switch"><input type="checkbox" id="d-cache" aria-label="Cache"><i></i></label></div></div>
+              <div class="set-row"><div><b>Answer TTL</b><small>For names in DNS groups, in seconds.</small></div><div class="ctl"><input class="input mono" id="d-ttl"></div></div>
+              <div class="set-foot"><button class="btn btn--primary" data-save="dns">Save</button></div>
+            </div>
+          </section>
+
+          <!-- GEO -->
+          <section class="spane" data-pane="geo">
+            <div class="set-card">
+              <div class="set-row"><div><b>Source</b><small>Loyalsoldier/v2ray-rules-dat</small></div><div class="ctl"><span class="mono" style="font-size:calc(12.5px*var(--fs));color:var(--text-2)" id="geo-ver">-</span></div></div>
+              <div class="set-row"><div><b>Bundled copy</b><small>Built into the binary, so the panel works offline from the first start. Updates replace it.</small></div><div class="ctl"><span class="mono" style="font-size:calc(12.5px*var(--fs));color:var(--text-3)" id="geo-bundled">-</span></div></div>
+              <div class="set-row"><div><b class="geo-file">geosite.dat</b><small id="geo-site">-</small></div><div class="ctl"><span class="pill pill--ok" id="geo-site-pill">Loaded</span></div></div>
+              <div class="set-row"><div><b class="geo-file">geoip.dat</b><small id="geo-ip">-</small></div><div class="ctl"><span class="pill pill--ok">Loaded</span></div></div>
+              <div class="set-row"><div><b>Update interval</b><small>New files load live, nothing restarts.</small></div><div class="ctl"><select class="select" id="geo-int"><option value="6">Every 6 hours</option><option value="12">Every 12 hours</option><option value="24">Every 24 hours</option><option value="168">Every 7 days</option><option value="0">Never</option></select></div></div>
+              <div class="set-foot"><button class="btn" id="geo-now"><svg class="icon icon-14"><use href="#i-refresh"></use></svg>Update now</button><button class="btn btn--primary" data-save="geo">Save</button></div>
+            </div>
+          </section>
+
+          <!-- BACKUP -->
+          <section class="spane" data-pane="backup">
+            <div class="set-card">
+              <div class="set-row"><div><b>Backup</b><small>One compressed file (.tar.zst) with everything: database, logs, node certificates and settings.</small></div><div class="ctl"><a class="btn btn--primary" href="api/v1/backup" download style="text-decoration:none"><svg class="icon icon-14"><use href="#i-download"></use></svg>Download</a></div></div>
+              <div class="set-row"><div><b>Restore</b><small>Replaces everything with the file's contents, then restarts the panel. For a backup sent in parts, choose all parts together.</small></div><div class="ctl"><input type="file" id="rs-file" multiple hidden><button class="btn" id="rs-pick"><svg class="icon icon-14"><use href="#i-upload"></use></svg>Choose files</button></div></div>
+            </div>
+          </section>
+
+          <!-- TELEGRAM -->
+          <section class="spane" data-pane="telegram">
+            <div class="set-card">
+              <div class="set-title">Bot</div>
+              <div class="set-row"><div><b>Enabled</b></div><div class="ctl"><label class="switch"><input type="checkbox" id="tg-on" aria-label="Telegram enabled"><i></i></label></div></div>
+              <div class="set-row"><div><b>Bot token</b><small>From @BotFather.</small></div><div class="ctl"><input class="input mono" type="password" id="tg-token" autocomplete="off"></div></div>
+              <div class="set-row"><div><b>Admin chat ID</b><small>Send /start to the bot first.</small></div><div class="ctl"><input class="input mono" id="tg-chat"></div></div>
+              <div class="set-row"><div><b>Connect through</b><small>Telegram is filtered in Iran.</small></div><div class="ctl"><select class="select" id="tg-via"></select></div></div>
+            </div>
+            <div class="set-card">
+              <div class="set-title">Notifications</div>
+              <div class="set-row"><div><b>Login</b><small>Every panel sign-in, with IP and country.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="tg-n-login" aria-label="Login"><i></i></label></div></div>
+              <div class="set-row"><div><b>Failed login</b></div><div class="ctl"><label class="switch"><input type="checkbox" id="tg-n-fail" aria-label="Failed login"><i></i></label></div></div>
+              <div class="set-row"><div><b>Node down</b></div><div class="ctl"><label class="switch"><input type="checkbox" id="tg-n-node" aria-label="Node down"><i></i></label></div></div>
+              <div class="set-row"><div><b>Certificate expiry</b></div><div class="ctl"><label class="switch"><input type="checkbox" id="tg-n-cert" aria-label="Certificate expiry"><i></i></label></div></div>
+            </div>
+            <div class="set-card">
+              <div class="set-title">Backup</div>
+              <div class="set-row"><div><b>Send backups</b><small>A compressed .tar.zst to the admin chat. Over 50 MB it is sent in parts (.part1, .part2, …) that Restore accepts together.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="tg-bk" aria-label="Send backups"><i></i></label></div></div>
+              <div class="set-row"><div><b>Interval</b></div><div class="ctl"><select class="select" id="tg-int"><option value="6">Every 6 hours</option><option value="12">Every 12 hours</option><option value="24">Every 24 hours</option><option value="168">Every 7 days</option></select></div></div>
+              <div class="set-row"><div><b>Encryption password</b><small>Empty sends the file unencrypted.</small></div><div class="ctl"><input class="input mono" type="password" id="tg-pw" autocomplete="new-password"></div></div>
+              <div class="set-foot"><button class="btn" id="tg-test"><svg class="icon icon-14"><use href="#i-send"></use></svg>Send test</button><button class="btn btn--primary" data-save="telegram">Save</button></div>
+            </div>
+          </section>
+
+          <!-- API -->
+          <section class="spane" data-pane="api">
+            <div class="set-card">
+              <div class="set-row"><div><b>API</b><small>Full control of the panel with a token: DNS groups, nodes, clients and settings.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="api-on" aria-label="API enabled"><i></i></label></div></div>
+              <div class="set-row"><div><b>Base URL</b><small>Send the token as <span class="mono">Authorization: Bearer</span>. Paths: groups, nodes, clients, settings, logs, backup.</small></div><div class="ctl" style="width:420px"><div class="ro"><input class="input mono" readonly id="api-url"><button class="icon-btn" id="api-copy" aria-label="Copy"><svg class="icon icon-16"><use href="#i-copy"></use></svg></button></div></div></div>
+            </div>
+            <div class="set-card">
+              <div class="set-title" style="display:flex;justify-content:space-between;align-items:center">Tokens<button class="btn btn--primary" id="tok-new"><svg class="icon icon-14"><use href="#i-plus"></use></svg>New token</button></div>
+              <table class="lt inset" style="margin-bottom:8px">
+                <thead><tr><th>Name</th><th>Token</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
+                <tbody id="toks"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- UPDATE -->
+          <section class="spane" data-pane="update">
+            <div class="set-card">
+              <div class="upd">
+                <div><small>Installed</small><b class="mono" id="up-cur">-</b><span id="up-built"></span></div>
+                <svg class="icon icon-20" style="color:var(--text-3)" id="up-arrow" hidden><use href="#i-chev"></use></svg>
+                <div id="up-av" hidden><small>Available</small><b class="mono" style="color:var(--info)" id="up-new">-</b><span id="up-date"></span></div>
+                <button class="btn btn--primary" id="up-go" style="margin-left:auto" hidden><svg class="icon icon-14"><use href="#i-download"></use></svg>Update now</button>
+              </div>
+              <div id="up-notes-box" hidden><div class="set-title" style="padding-top:4px" id="up-notes-t">What's new</div>
+              <ul class="notes" id="up-notes"></ul></div>
+              <div class="set-row"><div><b>Update nodes too</b><small>Each node updates after the panel, one at a time.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="up-nodes" aria-label="Update nodes too"><i></i></label></div></div>
+              <div class="set-row"><div><b>Check for updates daily</b><small id="up-last">-</small></div><div class="ctl"><button class="btn" id="upd-check"><svg class="icon icon-14"><use href="#i-refresh"></use></svg>Check now</button><label class="switch"><input type="checkbox" id="up-daily" aria-label="Check daily"><i></i></label></div></div>
+            </div>
+          </section>
+
+          <!-- ACCOUNT -->
+          <section class="spane" data-pane="account">
+            <div class="set-card">
+              <div class="set-row"><div><b>Username</b></div><div class="ctl"><input class="input" id="ac-user" autocomplete="username"></div></div>
+              <div class="set-row"><div><b>Current password</b><small>Needed for any change here.</small></div><div class="ctl"><input class="input" type="password" id="ac-cur" autocomplete="current-password"></div></div>
+              <div class="set-row"><div><b>New password</b><small>Empty keeps it. At least 8 characters.</small></div><div class="ctl"><input class="input" type="password" id="ac-new" autocomplete="new-password"></div></div>
+              <div class="set-row"><div><b>Two-factor (TOTP)</b><small id="ac-2fa-note">A code from an authenticator app at every sign-in.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="ac-2fa" aria-label="Two-factor"><i></i></label></div></div>
+              <div id="ac-2fa-setup" hidden>
+                <div class="set-row" style="align-items:flex-start"><div><b>Add to your app</b><small>Scan or paste this key in Google Authenticator, Aegis or 1Password, then type the code it shows.</small></div><div class="ctl" style="flex-direction:column;align-items:stretch"><div class="code" style="word-break:break-all"><span id="ac-secret"></span></div><input class="input mono" id="ac-code" placeholder="6-digit code" inputmode="numeric" maxlength="6"></div></div>
+              </div>
+              <div class="set-foot"><button class="btn btn--primary" id="ac-save">Save</button></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="modal" id="m-keep" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="keep-t" style="max-width:460px">
+    <div class="dialog-head"><h2 id="keep-t">Keep every log forever?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body">
+      <div class="callout warn" style="margin-bottom:12px"><svg class="icon icon-16"><use href="#i-alert"></use></svg><div>At the current traffic the logs grow by about <b id="keep-grow">-</b> a month, and nothing is ever removed. The database file and every backup keep growing until the disk is full.</div></div>
+      <p style="font-size:calc(13px*var(--fs));color:var(--text-2);line-height:1.5;margin-bottom:12px">Free disk space now: <b class="mono" style="color:var(--text)" id="keep-free">-</b><span id="keep-months"></span>.</p>
+    </div>
+    <div class="dialog-foot"><button class="btn" data-close>Keep deleting</button><button class="btn btn--danger-solid" data-close data-keep-ok>Keep everything</button></div>
+  </div>
+</div>
+<div class="modal" id="m-stop" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="stop-t" style="max-width:420px">
+    <div class="dialog-head"><h2 id="stop-t">Stop the DNS server?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body"><p style="font-size:calc(13px*var(--fs));color:var(--text-2);margin-bottom:12px;line-height:1.5">Every client loses DNS until you start it again, and proxied apps stop working. The panel and nodes keep running.</p></div>
+    <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn btn--danger-solid" data-svc-confirm data-close>Stop DNS server</button></div>
+  </div>
+</div>
+<div class="modal" id="m-update" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="upd-t" style="max-width:440px">
+    <div class="dialog-head"><h2 id="upd-t">Update</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body">
+      <div id="upd-ask"><p style="font-size:calc(13px*var(--fs));color:var(--text-2);margin-bottom:12px;line-height:1.5">The panel takes a backup, downloads the new binary, checks its checksum and restarts. DNS is unavailable for a few seconds during the restart.</p></div>
+      <ol class="upd-steps" id="upd-steps" hidden><li>Back up</li><li>Download</li><li>Verify checksum</li><li>Restart</li></ol>
+    </div>
+    <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn btn--primary" id="upd-go">Update now</button></div>
+  </div>
+</div>
+<div class="modal" id="m-token" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="t-title" style="max-width:480px">
+    <div class="dialog-head"><h2 id="t-title">New token</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body">
+      <div class="frow"><label for="t-name">Name</label><div><input class="input" id="t-name"></div></div>
+      <div class="frow"><label for="t-exp">Expires</label><div><select class="select" id="t-exp"><option value="0">Never</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option></select></div></div>
+      <div class="frow" id="t-out-row" hidden><label>Token</label><div><div class="code"><span id="t-out"></span><button class="copy" id="t-copy" aria-label="Copy"><svg class="icon icon-14"><use href="#i-copy"></use></svg></button></div><div class="hint">Shown once. Send it as <span class="mono">Authorization: Bearer</span>.</div></div></div>
+    </div>
+    <div class="dialog-foot"><button class="btn" data-close id="t-cancel">Cancel</button><button class="btn btn--primary" id="t-create">Create</button></div>
+  </div>
+</div>
+<div class="modal" id="m-restore" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rs-t" style="max-width:460px">
+    <div class="dialog-head"><h2 id="rs-t">Restore this backup?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon icon-16"><use href="#i-x"></use></svg></button></div>
+    <div class="dialog-body">
+      <div class="callout warn" style="margin-bottom:12px"><svg class="icon icon-16"><use href="#i-alert"></use></svg><div>Everything in the panel is replaced: groups, nodes, clients, settings, logs and sign-in. The panel restarts afterwards.</div></div>
+      <div class="frow"><label>Files</label><div class="mono" id="rs-names" style="font-size:calc(12.5px*var(--fs));padding-top:7px"></div></div>
+      <div class="frow"><label for="rs-pw">Password</label><div><input class="input" type="password" id="rs-pw" autocomplete="off"><div class="hint">Only for encrypted backups (.enc).</div></div></div>
+    </div>
+    <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn btn--danger-solid" id="rs-go">Restore</button></div>
+  </div>
+</div>
+
+<script src="assets/js/settings.js"></script>
+</body>
+</html>
