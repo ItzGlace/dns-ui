@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sir-MmD/dns-ui/internal/engine"
@@ -189,6 +190,8 @@ type Server struct {
 	state   State
 	log     *slog.Logger
 	eng     *engine.Engine
+	geo     *geo.Store
+	geoBusy atomic.Bool
 	started time.Time
 
 	mu     sync.Mutex
@@ -212,6 +215,7 @@ func Run(ctx context.Context, dir string, log *slog.Logger) error {
 	if err != nil {
 		log.Warn("geo files unavailable", "err", err)
 	}
+	s.geo = gs
 	s.eng = engine.New(engine.Options{Log: log, Geo: gs, Events: s.addEvent})
 	if b, err := os.ReadFile(filepath.Join(nd, "config.json")); err == nil {
 		var cfg engine.Config
@@ -276,6 +280,24 @@ func Run(ctx context.Context, dir string, log *slog.Logger) error {
 	return err
 }
 
+// catchUpGeo updates the geo files at once when the panel has newer ones, so names of a new
+// geosite category the panel already answers are not refused here.
+func (s *Server) catchUpGeo(panel string) {
+	if s.geo == nil || panel == "" || panel <= s.geo.Get().Version || !s.geoBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.geoBusy.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if v, changed, err := s.geo.Update(ctx, false); err != nil {
+			s.log.Warn("geo update failed", "err", err)
+		} else if changed {
+			s.log.Info("geo files updated to match the panel", "version", v)
+		}
+	}()
+}
+
 func geoLoop(ctx context.Context, gs *geo.Store, log *slog.Logger) {
 	t := time.NewTicker(24 * time.Hour)
 	defer t.Stop()
@@ -316,6 +338,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.eng.Apply(cfg)
+	s.catchUpGeo(cfg.Geo)
 	s.mu.Lock()
 	s.cfgErr = ""
 	if err != nil {

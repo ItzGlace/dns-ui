@@ -61,6 +61,7 @@ type Config struct {
 	Upstreams []string     `json:"upstreams"`
 	Reserved  []store.Port `json:"reserved,omitempty"`
 	Trusted   []string     `json:"trusted,omitempty"` // the panel: may reach any name (Telegram through a node)
+	Geo       string       `json:"geo,omitempty"`     // the panel's geo files version: an older node updates its own
 }
 
 // Stats is a snapshot of counters since the last call (deltas) plus gauges.

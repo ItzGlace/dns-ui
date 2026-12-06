@@ -140,7 +140,7 @@ func (p *Panel) Rebuild() {
 	}
 	for _, n := range s.nodes {
 		cfg := engine.Config{Version: ver, NodeID: n.ID, L7: n.Enabled && n.L7, L4: n.Enabled && n.L4, Pool: n.Pool,
-			Whitelist: s.gen.Whitelist, Clients: ccs, Throttle: throttle, Upstreams: s.dns.Upstreams}
+			Whitelist: s.gen.Whitelist, Clients: ccs, Throttle: throttle, Upstreams: s.dns.Upstreams, Geo: p.Geo.Get().Version}
 		if !n.Local {
 			cfg.Trusted = trusted
 		}

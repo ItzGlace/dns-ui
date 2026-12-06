@@ -112,11 +112,13 @@ func (w *webServer) serve(addr string, h http.Handler, tc *tls.Config) error {
 		return err
 	}
 	srv := &http.Server{Handler: securityHeaders(h), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: nil}
-	if w.tls {
-		srv.TLSConfig = tc
-		ln = tls.NewListener(ln, tc)
-	}
 	w.srvs = append(w.srvs, srv)
+	if w.tls {
+		// ServeTLS (not a tls.NewListener) so HTTP/2 is offered: DNS-over-HTTPS clients need it
+		srv.TLSConfig = tc
+		go srv.ServeTLS(ln, "", "")
+		return nil
+	}
 	go srv.Serve(ln)
 	return nil
 }
@@ -308,6 +310,7 @@ Wants=network-online.target
 ExecStart=/usr/local/bin/dns-ui run
 Restart=always
 RestartSec=2
+SuccessExitStatus=3
 LimitNOFILE=1048576
 
 [Install]

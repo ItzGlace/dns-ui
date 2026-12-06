@@ -155,6 +155,11 @@ func (w *webServer) logExport(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 404, "unknown log")
 		return
 	}
+	// a bad filter is an error answer, not an empty file
+	if _, _, err := w.p.Logs.Count(kind, in.Filter, 1); err != nil {
+		writeErr(rw, 400, err.Error())
+		return
+	}
 	names := w.names()
 	stamp := time.Now().Format("20060102-1504")
 	csvOut := in.Format != "json"
@@ -239,7 +244,9 @@ func (w *webServer) logExport(rw http.ResponseWriter, r *http.Request) {
 		}
 		before = next
 	}
-	if !csvOut {
+	if csvOut {
+		cw.Flush()
+	} else {
 		rw.Write([]byte("\n]\n"))
 	}
 }

@@ -84,6 +84,7 @@ Wants=network-online.target
 ExecStart=/usr/local/bin/dns-ui run
 Restart=always
 RestartSec=2
+SuccessExitStatus=3
 LimitNOFILE=1048576
 
 [Install]
@@ -98,7 +99,8 @@ if [ "$upgrade" = 1 ]; then
   exit 0
 fi
 
-rand() { tr -dc 'a-km-zA-HJ-NP-Z2-9' </dev/urandom | head -c "$1"; }
+# (no `tr </dev/urandom | head`: tr dies of SIGPIPE and pipefail stops the script)
+rand() { local s; s=$(head -c 4096 /dev/urandom | LC_ALL=C tr -dc 'a-km-zA-HJ-NP-Z2-9'); printf '%s' "${s:0:$1}"; }
 free_port() {
   local p
   for _ in $(seq 1 50); do

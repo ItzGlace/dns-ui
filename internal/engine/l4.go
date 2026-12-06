@@ -19,7 +19,8 @@ import (
 //	map g<ID>  client IP -> real IP, one per Layer 4 group, entries time out after 30 min idle
 //	chain l4_pre   pool IP + group ports -> mark the flow and DNAT to the client's entry in g<ID>
 //	chain l4_post  marked flows are masqueraded out of this server
-//	chain l4_count byte counters in total and per client (sets acct_up / acct_down)
+//	chain l4_count speed limits of clients over their data limit (dropping above the rate),
+//	               then byte counters in total and per client (sets acct_up / acct_down)
 //
 // The panel adds a map entry each time a client looks up a name of the group.
 
@@ -114,6 +115,23 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 	b.WriteString("\t}\n")
 	fmt.Fprintf(&b, "\tchain l4_post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tct mark & 0x%08x == 0x%08x masquerade\n\t}\n", markMask, markBase)
 	fmt.Fprintf(&b, "\tchain l4_count {\n\t\ttype filter hook forward priority filter; policy accept;\n")
+	for _, t := range cfg.Throttle {
+		p, err := netip.ParsePrefix(t.CIDR)
+		if err != nil {
+			a, err2 := netip.ParseAddr(t.CIDR)
+			if err2 != nil {
+				continue
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if !p.Addr().Is4() || t.Bps <= 0 {
+			continue
+		}
+		for _, d := range [][2]string{{"original", "saddr"}, {"reply", "daddr"}} {
+			fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction %s ip %s %s limit rate over %d bytes/second burst %d bytes drop\n",
+				markMask, markBase, d[0], d[1], p.Masked(), t.Bps, t.Bps)
+		}
+	}
 	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction original counter name up update @acct_up { ip saddr counter } accept\n", markMask, markBase)
 	fmt.Fprintf(&b, "\t\tct mark & 0x%08x == 0x%08x ct direction reply counter name down update @acct_down { ip daddr counter } accept\n", markMask, markBase)
 	b.WriteString("\t}\n}\n")

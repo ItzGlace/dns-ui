@@ -125,6 +125,16 @@ func (p *Panel) Run(ctx context.Context) error {
 		return err
 	}
 	defer p.web.stop()
+	// after a self-update with "update nodes too": once the nodes are connected, move them to
+	// this version as well
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+		p.updateNodes(ctx, p.web.baseURL(nil))
+	}()
 	p.Log.Info("panel started", "comp", "panel", "port", config.LoadGeneral(p.DB).Port)
 	<-ctx.Done()
 	return nil

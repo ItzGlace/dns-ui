@@ -59,15 +59,43 @@ func (p *Panel) tgCall(ctx context.Context, t config.Telegram, method string, bo
 		if out.Description == "" {
 			out.Description = resp.Status
 		}
-		return errors.New("Telegram: " + out.Description)
+		return tgAPIError("Telegram: " + out.Description)
 	}
 	return nil
 }
 
-// tgSend sends a text message to the admin chat.
+// tgAPIError is an answer from Telegram itself (as opposed to not reaching it).
+type tgAPIError string
+
+func (e tgAPIError) Error() string { return string(e) }
+
+// tgSend sends a text message to the admin chat. When the chosen node cannot be reached
+// (the alert may well be about that node) it tries the other nodes, then the panel directly.
 func (p *Panel) tgSend(ctx context.Context, t config.Telegram, text string) error {
 	b, _ := json.Marshal(map[string]any{"chat_id": t.ChatID, "text": text, "disable_web_page_preview": true})
-	return p.tgCall(ctx, t, "sendMessage", bytes.NewReader(b), "application/json")
+	routes := []int64{t.Via}
+	if t.Via != 0 {
+		nodes, _ := p.DB.Nodes()
+		for _, n := range nodes {
+			if !n.Local && n.Enabled && n.Joined && n.L7 && n.ID != t.Via {
+				routes = append(routes, n.ID)
+			}
+		}
+		routes = append(routes, 0)
+	}
+	var err error
+	for _, via := range routes {
+		tt := t
+		tt.Via = via
+		if err = p.tgCall(ctx, tt, "sendMessage", bytes.NewReader(b), "application/json"); err == nil {
+			return nil
+		}
+		var api tgAPIError
+		if errors.As(err, &api) {
+			return err // Telegram answered: another route will not help
+		}
+	}
+	return err
 }
 
 func (p *Panel) tgDocument(ctx context.Context, t config.Telegram, name string, r io.Reader, caption string) error {

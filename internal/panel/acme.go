@@ -183,16 +183,22 @@ func (a *acmeState) obtain(ctx context.Context) error {
 			return fmt.Errorf("domain check failed: %w", err)
 		}
 	}
-	order, err = cl.WaitOrder(ctx, order.URI)
+	uri := order.URI
+	order, err = cl.WaitOrder(ctx, uri)
 	if err != nil {
 		return err
+	}
+	if order.URI == "" {
+		order.URI = uri
 	}
 	ck, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{domain}}, ck)
 	if err != nil {
 		return err
 	}
-	ders, _, err := cl.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
+	// CreateCertFromOrder polls the order URL we know; CreateOrderCert would need a Location
+	// header on the finalize answer, which not every CA sends
+	ders, _, err := cl.CreateCertFromOrder(ctx, order, csr, true)
 	if err != nil {
 		return err
 	}
@@ -318,17 +324,18 @@ func cloudflareTXT(ctx context.Context, token, name, value string) (func(), erro
 	}, nil
 }
 
-// renew renews the certificate when it expires within 30 days.
+// renew renews the certificate when it expires within 30 days. Certificates that are not
+// renewed here (your own, or auto-renew off) get a warning in their last 14 days.
 func (a *acmeState) renew(ctx context.Context) {
 	s := config.LoadSSL(a.p.DB)
+	info := a.p.certInfo()
 	if (s.Method != "http" && s.Method != "cf") || !s.AutoRenew {
+		if info.Domain != "" && info.Days < 14 {
+			a.p.notify("cert_expiry", fmt.Sprintf("The panel certificate for %s expires in %d days", info.Domain, info.Days))
+		}
 		return
 	}
-	info := a.p.certInfo()
 	if info.Valid && info.Days > 30 {
-		if info.Days < 14 {
-			a.p.notify("cert_expiry", fmt.Sprintf("The panel certificate expires in %d days", info.Days))
-		}
 		return
 	}
 	if err := a.obtain(ctx); err != nil {

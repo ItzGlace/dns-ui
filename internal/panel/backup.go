@@ -107,6 +107,8 @@ func (p *Panel) WriteBackup(w io.Writer, password string) error {
 }
 
 // Restore replaces the database, CA and SSL files with a backup, then asks for a restart.
+var errBadPassword = errors.New("wrong password, or the backup is damaged")
+
 func (p *Panel) Restore(r io.Reader, password string) error {
 	br := bufio.NewReader(r)
 	head, _ := br.Peek(len(encMagic))
@@ -139,7 +141,10 @@ func (p *Panel) Restore(r io.Reader, password string) error {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("not a DNS-UI backup or a wrong password: %w", err)
+			if errors.Is(err, errBadPassword) {
+				return err
+			}
+			return fmt.Errorf("not a DNS-UI backup or a damaged one: %w", err)
 		}
 		name := filepath.Clean(h.Name)
 		if strings.HasPrefix(name, "..") || filepath.IsAbs(name) || !(name == "dns-ui.db" || strings.HasPrefix(name, "pki/") || strings.HasPrefix(name, "ssl/")) {
@@ -324,7 +329,7 @@ func (d *encReader) Read(p []byte) (int, error) {
 		if err != nil {
 			nonce[0] = 1
 			if pt, err = d.aead.Open(nil, nonce, ct, nil); err != nil {
-				return 0, errors.New("wrong password or damaged backup")
+				return 0, errBadPassword
 			}
 			d.done = true
 		}

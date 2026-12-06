@@ -40,6 +40,7 @@ type remoteNode struct {
 	pushed   int64
 	seq      int64
 	lastSeen time.Time
+	since    time.Time // when the panel started watching it: a node down from the start counts from here
 	latency  time.Duration
 	hello    node.Hello
 	err      string
@@ -107,7 +108,7 @@ func (m *nodeManager) sync(nodes []*store.Node) {
 		seen[n.ID] = true
 		r := m.remote[n.ID]
 		if r == nil {
-			r = &remoteNode{id: n.ID}
+			r = &remoteNode{since: time.Now(), id: n.ID}
 			m.remote[n.ID] = r
 		}
 		r.mu.Lock()
@@ -130,7 +131,7 @@ func (m *nodeManager) setConfig(n *store.Node, cfg engine.Config) {
 	m.mu.Lock()
 	r := m.remote[n.ID]
 	if r == nil {
-		r = &remoteNode{id: n.ID}
+		r = &remoteNode{since: time.Now(), id: n.ID}
 		m.remote[n.ID] = r
 	}
 	m.mu.Unlock()
@@ -203,7 +204,11 @@ func (m *nodeManager) tick(ctx context.Context, r *remoteNode) {
 	fail := func(err error) {
 		r.mu.Lock()
 		r.err = err.Error()
-		down := !r.lastSeen.IsZero() && time.Since(r.lastSeen) > 60*time.Second && !r.wasDown
+		ref := r.lastSeen
+		if ref.IsZero() {
+			ref = r.since
+		}
+		down := time.Since(ref) > 60*time.Second && !r.wasDown
 		if down {
 			r.wasDown = true
 		}

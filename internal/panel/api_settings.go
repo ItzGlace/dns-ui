@@ -149,6 +149,9 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 				fail("the certificate did not load: " + err.Error())
 				return
 			}
+		} else if _, err := os.Stat(v.CertPath); err == nil {
+			// back to Let's Encrypt with a certificate from before: use it until the next renewal
+			w.p.loadCert()
 		}
 		w.audit(r, "change", "Settings changed", "SSL: "+v.Method, "saved")
 		if (w.p.Cert() != nil) != w.tls {

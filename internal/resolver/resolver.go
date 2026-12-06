@@ -30,6 +30,13 @@ type Upstream struct {
 	addr  string // host:port for udp/tcp/tls
 	url   string // for https
 	fails atomic.Int32
+	last  atomic.Int64 // unix nanoseconds of the last failure
+}
+
+// down: failed 3 times in a row, the last time less than 30 seconds ago. After that the
+// upstream gets one more chance at its place in the order, so a recovered server is used again.
+func (u *Upstream) down() bool {
+	return u.fails.Load() >= 3 && time.Since(time.Unix(0, u.last.Load())) < 30*time.Second
 }
 
 // ParseUpstream accepts 9.9.9.9, 9.9.9.9:53, udp://, tcp://, tls://host[:853], https://host/path.
@@ -149,12 +156,12 @@ func (r *Resolver) Exchange(ctx context.Context, q *dns.Msg) (resp *dns.Msg, cac
 	// healthy upstreams first, in the configured order
 	order := make([]*Upstream, 0, len(r.ups))
 	for _, u := range r.ups {
-		if u.fails.Load() < 3 {
+		if !u.down() {
 			order = append(order, u)
 		}
 	}
 	for _, u := range r.ups {
-		if u.fails.Load() >= 3 {
+		if u.down() {
 			order = append(order, u)
 		}
 	}
@@ -162,6 +169,7 @@ func (r *Resolver) Exchange(ctx context.Context, q *dns.Msg) (resp *dns.Msg, cac
 		m, err := r.one(ctx, u, out)
 		if err != nil {
 			last = err
+			u.last.Store(time.Now().UnixNano())
 			if u.fails.Add(1) > 50 {
 				u.fails.Store(3)
 			}

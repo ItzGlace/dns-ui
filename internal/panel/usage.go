@@ -76,7 +76,7 @@ func (u *usageTracker) flush() {
 	if err != nil {
 		return
 	}
-	key := throttleKey(u.throttles(s), s.clients)
+	key := throttleKey(u.compute(s), s.clients)
 	u.mu.Lock()
 	changed := key != u.last
 	u.mu.Unlock()
@@ -128,8 +128,18 @@ func (u *usageTracker) resets() {
 	u.p.DB.W.Exec(`DELETE FROM public_usage WHERE period<?`, period(now.AddDate(0, -2, 0)))
 }
 
-// throttles lists the addresses slowed down after their limit.
+// throttles lists the addresses slowed down after their limit and remembers the list, so
+// flush rebuilds only when it changes. Rebuild calls it.
 func (u *usageTracker) throttles(s *snapshot) []engine.Throttle {
+	out := u.compute(s)
+	u.mu.Lock()
+	u.last = throttleKey(out, s.clients)
+	u.mu.Unlock()
+	return out
+}
+
+// compute works the list out without remembering it.
+func (u *usageTracker) compute(s *snapshot) []engine.Throttle {
 	var out []engine.Throttle
 	if s.gen.Whitelist {
 		for _, c := range s.clients {
@@ -152,8 +162,5 @@ func (u *usageTracker) throttles(s *snapshot) []engine.Throttle {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CIDR < out[j].CIDR })
-	u.mu.Lock()
-	u.last = throttleKey(out, s.clients)
-	u.mu.Unlock()
 	return out
 }
