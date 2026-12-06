@@ -53,19 +53,29 @@ func (w *webServer) getSettings(rw http.ResponseWriter, r *http.Request) {
 		acct["totp"] = a.TOTPSecret != ""
 	}
 	writeJSON(rw, map[string]any{
-		"general":  config.LoadGeneral(w.p.DB),
-		"ssl":      ssl,
-		"cert":     w.p.certInfo(),
-		"dns":      config.LoadDNS(w.p.DB),
-		"geo":      config.LoadGeo(w.p.DB),
-		"telegram": tg,
-		"api":      config.LoadAPI(w.p.DB),
-		"update":   config.LoadUpdate(w.p.DB),
-		"account":  acct,
-		"base_url": w.baseURL(r),
-		"version":  version.Version,
-		"built":    version.Built,
+		"general":   config.LoadGeneral(w.p.DB),
+		"ssl":       ssl,
+		"cert":      w.p.certInfo(),
+		"dns":       config.LoadDNS(w.p.DB),
+		"geo":       config.LoadGeo(w.p.DB),
+		"telegram":  tg,
+		"api":       config.LoadAPI(w.p.DB),
+		"update":    config.LoadUpdate(w.p.DB),
+		"account":   acct,
+		"base_url":  w.baseURL(r),
+		"server_ip": w.serverIP(),
+		"version":   version.Version,
+		"built":     version.Built,
 	})
+}
+
+// serverIP is this server's public IPv4 address, as the Nodes page shows it for "This server".
+func (w *webServer) serverIP() string {
+	if n, err := w.p.DB.LocalNode(); err == nil && n.Addr != "" {
+		return n.Addr
+	}
+	v4, _ := PublicAddrs()
+	return v4
 }
 
 // dohListener is the DNS over HTTPS listener of a DNS config, or a zero one.
@@ -116,6 +126,14 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 			}
 		}
 		v.Domain = strings.ToLower(strings.TrimSpace(v.Domain))
+		if v.Domain != "" && !config.ValidHost(v.Domain) {
+			fail("the address must be a domain like panel.example.com or an IP address")
+			return
+		}
+		if v.Domain != old.Domain && config.IsIP(v.Domain) && config.LoadSSL(w.p.DB).Method == "cf" {
+			fail("a Cloudflare token can only prove a domain: switch SSL to Let's Encrypt (HTTP) for an IP address")
+			return
+		}
 		if v.PublicLimitGB < 0 || v.PublicSpeedMbps < 0 {
 			fail("limits cannot be negative")
 			return
@@ -157,6 +175,10 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 		case "none", "http", "cf", "custom":
 		default:
 			fail("unknown method")
+			return
+		}
+		if v.Method == "cf" && config.IsIP(config.LoadGeneral(w.p.DB).Domain) {
+			fail("a Cloudflare token can only prove a domain: use Let's Encrypt (HTTP) for an IP address")
 			return
 		}
 		w.p.DB.PutJSON(config.KeySSL, v)

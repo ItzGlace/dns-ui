@@ -2,7 +2,9 @@
 package config
 
 import (
+	"net/netip"
 	"regexp"
+	"strings"
 
 	"github.com/Sir-MmD/dns-ui/internal/store"
 )
@@ -11,8 +13,8 @@ import (
 type General struct {
 	ListenIP        string  `json:"listen_ip"`
 	Port            int     `json:"port"`
-	Path            string  `json:"path"` // starts and ends with /
-	Domain          string  `json:"domain"`
+	Path            string  `json:"path"`   // starts and ends with /
+	Domain          string  `json:"domain"` // a host name or an IP address
 	Whitelist       bool    `json:"whitelist"`
 	PublicLimitGB   float64 `json:"public_limit_gb"`
 	PublicSpeedMbps float64 `json:"public_speed_mbps"`
@@ -185,3 +187,20 @@ var pathRe = regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
 // ValidPath reports whether a web path (the panel path, the DoH path) is safe to serve: it
 // starts with / and has only letters, digits and . _ ~ - /.
 func ValidPath(p string) bool { return pathRe.MatchString(p) }
+
+var hostRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// ValidHost reports whether h can be the panel's address: a host name with at least one dot,
+// like panel.example.com, or an IP address.
+func ValidHost(h string) bool {
+	if _, err := netip.ParseAddr(h); err == nil {
+		return !strings.Contains(h, "%") // no IPv6 zone
+	}
+	return len(h) <= 253 && hostRe.MatchString(h)
+}
+
+// IsIP reports whether the panel address h is an IP address rather than a host name.
+func IsIP(h string) bool {
+	_, err := netip.ParseAddr(h)
+	return err == nil
+}

@@ -65,15 +65,14 @@
               <div class="set-row"><div><b>Listen IP</b><small>Empty listens on every address.</small></div><div class="ctl"><input class="input mono" id="g-ip" placeholder="0.0.0.0"></div></div>
               <div class="set-row"><div><b>Port</b></div><div class="ctl"><input class="input mono" id="g-port"></div></div>
               <div class="set-row"><div><b>URI path</b><small>Must start and end with /.</small></div><div class="ctl"><input class="input mono" id="g-path"></div></div>
-              <div class="set-row"><div><b>Domain</b><small>Used for SSL and node links.</small></div><div class="ctl"><input class="input mono" id="g-domain" placeholder="panel.example.com"></div></div>
               <div class="set-foot"><button class="btn btn--primary" data-save="general">Save</button></div>
             </div>
             <div class="set-card">
               <div class="set-title">Access</div>
-              <div class="set-row"><div><b>Whitelist</b><small>On: only IPs added in Clients can use the resolver. Off: public mode, anyone can.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="wl" aria-label="Whitelist"><i></i></label></div></div>
-              <div class="set-row" data-public><div><b>Traffic limit per IP</b><small>Public mode. 0 means no limit.</small></div><div class="ctl"><div class="input-group" style="width:100%"><input class="input mono" id="g-plimit"><span class="addon">GB / month</span></div></div></div>
-              <div class="set-row" data-public><div><b>Speed after limit</b><small>Public mode.</small></div><div class="ctl"><div class="input-group" style="width:100%"><input class="input mono" id="g-pspeed"><span class="addon">Mbps</span></div></div></div>
-              <div class="set-foot"><button class="btn btn--primary" data-save="general">Save</button></div>
+              <div class="set-row" data-wl hidden><div><b>Whitelist mode</b><small>Only the clients on the Clients page can use the resolver, and each one has its own data limit and speed. Switch modes with the button in the top bar.</small></div><div class="ctl"><a class="btn" href="clients" style="text-decoration:none">Open Clients</a></div></div>
+              <div class="set-row" data-public hidden><div><b>Traffic limit per IP</b><small>Public mode: what every IP may use each month. 0 means no limit.</small></div><div class="ctl"><div class="input-group" style="width:100%"><input class="input mono" id="g-plimit"><span class="addon">GB / month</span></div></div></div>
+              <div class="set-row" data-public hidden><div><b>Speed after limit</b></div><div class="ctl"><div class="input-group" style="width:100%"><input class="input mono" id="g-pspeed"><span class="addon">Mbps</span></div></div></div>
+              <div class="set-foot" data-public hidden><button class="btn btn--primary" data-save="general">Save</button></div>
             </div>
             <div class="set-card">
               <div class="set-title">Logs</div>
@@ -88,8 +87,9 @@
               <div class="cert"><svg class="icon"><use href="#i-lock"></use></svg><div><b id="cert-name">No certificate</b><small id="cert-sub">The panel runs on plain HTTP until it has one.</small></div><span class="pill pill--off" id="cert-pill">HTTP</span></div>
             </div>
             <div class="set-card">
+              <div class="set-row"><div><b>Domain or IP</b><small>The panel's public address, used for its certificate and in node install commands. An IP address gets a short-lived certificate that renews on its own.</small></div><div class="ctl ctl-col"><input class="input mono" id="g-domain" placeholder="panel.example.com or an IP"><button class="btn btn--ghost" type="button" id="use-ip" hidden></button></div></div>
               <div class="set-row"><div><b>Method</b></div><div class="ctl"><select class="select" id="ssl-m"><option value="none">None (HTTP)</option><option value="http">Let's Encrypt (HTTP)</option><option value="cf">Let's Encrypt (Cloudflare token)</option><option value="custom">Custom certificate</option></select></div></div>
-              <div class="set-row" data-ssl="http cf"><div><b>Email</b><small>For expiry notices from Let's Encrypt.</small></div><div class="ctl"><input class="input mono" id="ssl-email" placeholder="admin@example.com"></div></div>
+              <div class="set-row" data-ssl="http cf"><div><b>Email <span class="opt">(optional)</span></b><small>For expiry notices from Let's Encrypt.</small></div><div class="ctl"><input class="input mono" id="ssl-email" placeholder="admin@example.com"></div></div>
               <div class="set-row" data-ssl="http"><div><b>HTTP port</b><small>Port 80 must reach this server while the certificate is issued.</small></div><div class="ctl"><input class="input mono" id="ssl-port"></div></div>
               <div class="set-row" data-ssl="cf"><div><b>Cloudflare API token</b><small>Zone DNS edit permission.</small></div><div class="ctl"><input class="input mono" type="password" id="ssl-cf" autocomplete="off"></div></div>
               <div class="set-row" data-ssl="custom"><div><b>Certificate path</b></div><div class="ctl"><input class="input mono" id="ssl-cert"></div></div>

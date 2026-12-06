@@ -12,3 +12,18 @@ func TestValidPath(t *testing.T) {
 		}
 	}
 }
+
+func TestValidHost(t *testing.T) {
+	for h, want := range map[string]bool{
+		"panel.example.com": true, "a.b": true, "xn--mgbh0fb.example": true, "203.0.113.10": true, "2001:db8::1": true,
+		"": false, "localhost": false, "panel": false, "-a.example.com": false, "a_b.example.com": false,
+		"panel.example.com.": false, "Panel.Example.com": false, "fe80::1%eth0": false, "1.2.3.4:80": false, "a b.com": false,
+	} {
+		if got := ValidHost(h); got != want {
+			t.Errorf("ValidHost(%q) = %v, want %v", h, got, want)
+		}
+	}
+	if !IsIP("203.0.113.10") || IsIP("panel.example.com") {
+		t.Error("IsIP")
+	}
+}

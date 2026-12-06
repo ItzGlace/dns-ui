@@ -183,7 +183,7 @@ func (w *webServer) routes() []route {
 			Desc: "Called by a new node with its install token, not by API clients. The token's secret never travels: both sides prove they hold it with an HMAC of the request and of the answer.", h: w.nodeJoin},
 
 		// ---- clients ----
-		{Method: "GET", Path: "/clients", Group: "Clients", Title: "List clients", Auth: admin, Desc: "Whitelisted clients. They apply when the whitelist is on (PUT /settings/general, whitelist).", Returns: "[" + clientJSON + "]", h: w.listClients},
+		{Method: "GET", Path: "/clients", Group: "Clients", Title: "List clients", Auth: admin, Desc: "Whitelisted clients, each with its own data limit and speed. They apply in whitelist mode (PUT /settings/general, whitelist).", Returns: "[" + clientJSON + "]", h: w.listClients},
 		{Method: "GET", Path: "/clients/{id}", Group: "Clients", Title: "Get a client", Auth: admin, Params: []param{idParam}, Returns: clientJSON, h: w.getClient},
 		{Method: "POST", Path: "/clients", Group: "Clients", Title: "Add a client", Auth: admin,
 			Params: []param{
@@ -230,18 +230,18 @@ func (w *webServer) routes() []route {
 
 		// ---- settings ----
 		{Method: "GET", Path: "/settings", Group: "Settings", Title: "All settings", Auth: admin, Desc: "Every settings section, the certificate in use and the account. Secrets come back as ********; send that value back to keep a secret unchanged.",
-			Returns: `{"general": {...}, "ssl": {...}, "cert": {...}, "dns": {...}, "geo": {...}, "telegram": {...}, "api": {"enabled": true}, "update": {...}, "account": {"username": "admin", "totp": true}, "base_url": "https://panel.example.com:2053/secret/", "version": "v0.2.0", "built": "2026-12-06T10:37:07Z"}`, h: w.getSettings},
+			Returns: `{"general": {...}, "ssl": {...}, "cert": {...}, "dns": {...}, "geo": {...}, "telegram": {...}, "api": {"enabled": true}, "update": {...}, "account": {"username": "admin", "totp": true}, "base_url": "https://panel.example.com:2053/secret/", "server_ip": "203.0.113.10", "version": "v0.2.0", "built": "2026-12-06T10:37:07Z"}`, h: w.getSettings},
 		section("general", "General settings", "Changing the port, the path or the listen IP restarts the web server: the answer then has the new address in redirect.",
 			[]param{
 				p("port", "body", "integer", false, "panel port"), p("path", "body", "string", false, "panel path, starts and ends with / (letters, digits and . _ ~ - /)"),
-				p("listen_ip", "body", "string", false, "address the panel listens on, empty for all"), p("domain", "body", "string", false, "the panel's domain name"),
+				p("listen_ip", "body", "string", false, "address the panel listens on, empty for all"), p("domain", "body", "string", false, "the panel's address: a domain like panel.example.com or an IP address, used for SSL and node links"),
 				p("whitelist", "body", "boolean", false, "only clients may use the resolver"), p("public_limit_gb", "body", "number", false, "public mode: data per IP and month, 0 for no limit"),
 				p("public_speed_mbps", "body", "number", false, "public mode: speed after that limit"), p("retention", "body", "boolean", false, "delete logs older than one month"),
 			}, `{"whitelist": true, "retention": true}`),
-		section("ssl", "SSL", "The panel's certificate, also used by DNS over TLS and HTTPS. Then call POST /ssl/obtain.",
+		section("ssl", "SSL", "The panel's certificate, also used by DNS over TLS and HTTPS, for the address in general.domain. An IP address gets a short-lived Let's Encrypt certificate (about 6 days) that renews on its own; it needs http, not cf. Then call POST /ssl/obtain.",
 			[]param{
 				p("method", "body", "string", false, "none, http (Let's Encrypt, HTTP-01), cf (Let's Encrypt, Cloudflare DNS) or custom (your files)"),
-				p("email", "body", "string", false, "Let's Encrypt account email"), p("http_port", "body", "integer", false, "port for HTTP-01 (default 80)"),
+				p("email", "body", "string", false, "Let's Encrypt account email (optional)"), p("http_port", "body", "integer", false, "port for HTTP-01 (default 80)"),
 				p("cf_token", "body", "string", false, "Cloudflare API token (secret)"), p("cert_path", "body", "string", false, "custom: certificate file"), p("key_path", "body", "string", false, "custom: key file"),
 				p("auto_renew", "body", "boolean", false, "renew Let's Encrypt certificates on their own"),
 			}, `{"method": "cf", "email": "admin@example.com", "cf_token": "********", "auto_renew": true}`),
@@ -273,7 +273,7 @@ func (w *webServer) routes() []route {
 
 		// ---- SSL, geo files, backup, Telegram ----
 		{Method: "POST", Path: "/ssl/obtain", Group: "Settings", Title: "Get the certificate", Auth: admin, Desc: "Gets a Let's Encrypt certificate (or loads the custom files) with the SSL settings. Takes up to 3 minutes. reload: the panel moved to https.",
-			Returns: `{"ok": true, "cert": {"issuer": "R11", "names": ["panel.example.com"], "expires": 1804300000}, "reload": true}`, h: w.sslObtain},
+			Returns: `{"ok": true, "cert": {"domain": "panel.example.com", "issuer": "Let's Encrypt", "expires": 1804300000, "days": 89, "valid": true, "short": false}, "reload": true}`, h: w.sslObtain},
 		{Method: "GET", Path: "/geo", Group: "Settings", Title: "Geo files", Auth: admin, Desc: "The geosite.dat and geoip.dat in use: release, sizes and whether they came with the program (bundled) or from an update.",
 			Returns: `{"version": "202612052203", "bundled": "202612052203", "from_disk": false, "sites": 1412, "site_size": 11706640, "ip_codes": 251, "ip_size": 16752043, "settings": {"interval_h": 24, "last_check": 1796556000}}`, h: w.geoInfo},
 		{Method: "POST", Path: "/geo/update", Group: "Settings", Title: "Update the geo files", Auth: admin, Desc: "Downloads the newest release now and loads it live (nodes follow).", Returns: `{"version": "202612062205", "changed": true}`, h: w.geoUpdate},

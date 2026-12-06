@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,12 +29,23 @@ import (
 )
 
 // acmeState gets and renews the panel certificate from Let's Encrypt (HTTP-01 on port 80, or
-// DNS-01 through a Cloudflare token).
+// DNS-01 through a Cloudflare token). The panel address can be a domain or an IP address; an IP
+// gets a short-lived certificate (Let's Encrypt's "shortlived" profile, about 6 days).
 type acmeState struct {
-	p    *Panel
-	mu   sync.Mutex
-	http map[string][]byte // challenge path -> response
-	busy bool
+	p        *Panel
+	mu       sync.Mutex
+	http     map[string][]byte // challenge path -> response
+	busy     bool
+	lastWarn time.Time // last failed renewal reported, so hourly retries do not flood Telegram
+}
+
+// acmeDirectory is Let's Encrypt, or the ACME server in DNS_UI_ACME_DIRECTORY (its staging
+// server, or a test CA such as Pebble).
+func acmeDirectory() string {
+	if u := os.Getenv("DNS_UI_ACME_DIRECTORY"); u != "" {
+		return u
+	}
+	return acme.LetsEncryptURL
 }
 
 func newACME(p *Panel) *acmeState { return &acmeState{p: p, http: map[string][]byte{}} }
@@ -50,11 +63,12 @@ func (a *acmeState) challenge(host, path string) ([]byte, bool) {
 
 // CertInfo describes the certificate in use.
 type CertInfo struct {
-	Domain  string `json:"domain"`
+	Domain  string `json:"domain"` // the domain or IP address it is for
 	Issuer  string `json:"issuer"`
 	Expires int64  `json:"expires"`
 	Days    int    `json:"days"`
 	Valid   bool   `json:"valid"`
+	Short   bool   `json:"short"` // lives less than 30 days, like an IP address certificate
 	Error   string `json:"error,omitempty"`
 }
 
@@ -70,6 +84,8 @@ func (p *Panel) certInfo() CertInfo {
 	name := x.Subject.CommonName
 	if len(x.DNSNames) > 0 {
 		name = x.DNSNames[0]
+	} else if len(x.IPAddresses) > 0 {
+		name = x.IPAddresses[0].String()
 	}
 	issuer := x.Issuer.Organization
 	is := x.Issuer.CommonName
@@ -77,7 +93,33 @@ func (p *Panel) certInfo() CertInfo {
 		is = issuer[0]
 	}
 	days := int(time.Until(x.NotAfter).Hours() / 24)
-	return CertInfo{Domain: name, Issuer: is, Expires: x.NotAfter.Unix(), Days: days, Valid: time.Now().Before(x.NotAfter)}
+	return CertInfo{Domain: name, Issuer: is, Expires: x.NotAfter.Unix(), Days: days, Valid: time.Now().Before(x.NotAfter),
+		Short: x.NotAfter.Sub(x.NotBefore) < 30*24*time.Hour}
+}
+
+// leaf is the parsed first certificate of c, or nil.
+func leaf(c *tls.Certificate) *x509.Certificate {
+	if c == nil || len(c.Certificate) == 0 {
+		return nil
+	}
+	if c.Leaf != nil {
+		return c.Leaf
+	}
+	x, err := x509.ParseCertificate(c.Certificate[0])
+	if err != nil {
+		return nil
+	}
+	return x
+}
+
+// renewDue reports whether a certificate should be renewed: in the last third of its life,
+// and at most 30 days before it ends (Let's Encrypt's advice for 90 day certificates).
+func renewDue(notBefore, notAfter, now time.Time) bool {
+	before := notAfter.Sub(notBefore) / 3
+	if before > 30*24*time.Hour {
+		before = 30 * 24 * time.Hour
+	}
+	return !now.Before(notAfter.Add(-before))
 }
 
 // obtain gets a new certificate for the panel domain and loads it.
@@ -96,12 +138,17 @@ func (a *acmeState) obtain(ctx context.Context) error {
 	}()
 	gen := config.LoadGeneral(a.p.DB)
 	s := config.LoadSSL(a.p.DB)
-	domain := strings.TrimSpace(gen.Domain)
-	if domain == "" {
-		return errors.New("set the panel domain in Settings > General first")
+	host := strings.TrimSpace(gen.Domain)
+	if host == "" {
+		return errors.New("enter the panel's domain or IP address in Settings > SSL first")
 	}
+	ip, ipErr := netip.ParseAddr(host)
+	isIP := ipErr == nil
 	if s.Method != "http" && s.Method != "cf" {
 		return errors.New("choose Let's Encrypt (HTTP) or Let's Encrypt (Cloudflare token)")
+	}
+	if s.Method == "cf" && isIP {
+		return errors.New("a Cloudflare token can only prove a domain: use Let's Encrypt (HTTP) for an IP address")
 	}
 	if s.Method == "cf" && s.CFToken == "" {
 		return errors.New("enter the Cloudflare API token")
@@ -112,7 +159,7 @@ func (a *acmeState) obtain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cl := &acme.Client{Key: key, DirectoryURL: acme.LetsEncryptURL}
+	cl := &acme.Client{Key: key, DirectoryURL: acmeDirectory()}
 	acct := &acme.Account{}
 	if s.Email != "" {
 		acct.Contact = []string{"mailto:" + s.Email}
@@ -120,7 +167,12 @@ func (a *acmeState) obtain(ctx context.Context) error {
 	if _, err := cl.Register(ctx, acct, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
 		return fmt.Errorf("Let's Encrypt account: %w", err)
 	}
-	order, err := cl.AuthorizeOrder(ctx, acme.DomainIDs(domain))
+	ids, opts := acme.DomainIDs(host), []acme.OrderOption(nil)
+	if isIP {
+		// Let's Encrypt issues IP address certificates only with this profile
+		ids, opts = acme.IPIDs(ip.String()), []acme.OrderOption{acme.WithOrderIssuanceProfile("shortlived")}
+	}
+	order, err := cl.AuthorizeOrder(ctx, ids, opts...)
 	if err != nil {
 		return err
 	}
@@ -180,7 +232,7 @@ func (a *acmeState) obtain(ctx context.Context) error {
 			return err
 		}
 		if _, err := cl.WaitAuthorization(ctx, z.URI); err != nil {
-			return fmt.Errorf("domain check failed: %w", err)
+			return fmt.Errorf("Let's Encrypt could not verify %s: %w", host, err)
 		}
 	}
 	uri := order.URI
@@ -192,7 +244,11 @@ func (a *acmeState) obtain(ctx context.Context) error {
 		order.URI = uri
 	}
 	ck, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{domain}}, ck)
+	tpl := &x509.CertificateRequest{DNSNames: []string{host}}
+	if isIP {
+		tpl = &x509.CertificateRequest{IPAddresses: []net.IP{ip.AsSlice()}}
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, tpl, ck)
 	if err != nil {
 		return err
 	}
@@ -219,8 +275,12 @@ func (a *acmeState) obtain(ctx context.Context) error {
 	if err := a.p.loadCert(); err != nil {
 		return err
 	}
-	a.p.DB.Audit(store.AuditEntry{Kind: "system", Event: "Certificate issued", Details: domain + ", " + map[string]string{"http": "HTTP-01", "cf": "DNS-01 via Cloudflare"}[s.Method]})
-	a.p.Log.Info("certificate issued", "comp", "acme", "domain", domain)
+	how := map[string]string{"http": "HTTP-01", "cf": "DNS-01 via Cloudflare"}[s.Method]
+	if isIP {
+		how += ", short-lived"
+	}
+	a.p.DB.Audit(store.AuditEntry{Kind: "system", Event: "Certificate issued", Details: host + ", " + how})
+	a.p.Log.Info("certificate issued", "comp", "acme", "domain", host)
 	return nil
 }
 
@@ -324,22 +384,44 @@ func cloudflareTXT(ctx context.Context, token, name, value string) (func(), erro
 	}, nil
 }
 
-// renew renews the certificate when it expires within 30 days. Certificates that are not
-// renewed here (your own, or auto-renew off) get a warning in their last 14 days.
+// renew gets a certificate when there is none, when it is for another address than the panel's,
+// or in the last third of its life (see renewDue). It runs every hour. Certificates that are
+// not renewed here (your own, or auto-renew off) get a warning in their last 14 days.
 func (a *acmeState) renew(ctx context.Context) {
 	s := config.LoadSSL(a.p.DB)
 	info := a.p.certInfo()
 	if (s.Method != "http" && s.Method != "cf") || !s.AutoRenew {
-		if info.Domain != "" && info.Days < 14 {
+		if info.Domain != "" && info.Days < 14 && !info.Short {
 			a.p.notify("cert_expiry", fmt.Sprintf("The panel certificate for %s expires in %d days", info.Domain, info.Days))
 		}
 		return
 	}
-	if info.Valid && info.Days > 30 {
+	host := strings.TrimSpace(config.LoadGeneral(a.p.DB).Domain)
+	if host == "" {
+		return // nothing to ask for until the panel has an address
+	}
+	c := a.p.Cert()
+	if x := leaf(c); x != nil && info.Domain == host && !renewDue(x.NotBefore, x.NotAfter, time.Now()) {
 		return
 	}
-	if err := a.obtain(ctx); err != nil {
+	err := a.obtain(ctx)
+	a.mu.Lock()
+	warn := err != nil && time.Since(a.lastWarn) > 12*time.Hour
+	if warn {
+		a.lastWarn = time.Now()
+	} else if err == nil {
+		a.lastWarn = time.Time{}
+	}
+	a.mu.Unlock()
+	if err != nil {
 		a.p.Log.Warn("certificate renewal failed", "comp", "acme", "err", err)
-		a.p.notify("cert_expiry", "Certificate renewal failed: "+err.Error())
+		if warn {
+			a.p.notify("cert_expiry", "Certificate renewal failed: "+err.Error())
+		}
+		return
+	}
+	had := c != nil
+	if !had && a.p.web != nil {
+		a.p.web.restart() // the panel ran on plain HTTP: move it to HTTPS
 	}
 }

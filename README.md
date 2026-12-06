@@ -23,7 +23,7 @@ Gemini and Spotify.
 - Remote nodes over mutual TLS, added with one command
 - Client whitelist with data limits, speed caps and expiry dates
 - Live stats and searchable logs
-- Let's Encrypt, two-factor sign-in, Telegram alerts and backups
+- Let's Encrypt for a domain or a plain IP, two-factor sign-in, Telegram alerts and backups
 - One-click updates and a full REST API
 
 <table>
@@ -53,9 +53,13 @@ Run as root on the panel server:
 bash <(curl -fsSL https://raw.githubusercontent.com/Sir-MmD/dns-ui/main/install.sh)
 ```
 
-The installer asks for a version and the sign-in details, then prints the panel
-address and password. Save the password; it can be changed later but not shown
-again. Run the same command to update, your data is kept.
+The installer always installs the latest release. It asks for the sign-in
+details and whether to use HTTPS, with Let's Encrypt for a domain or for the
+server's IP address, then prints the panel address and password. Save the
+password; it can be changed later but not shown again.
+
+Run the same command again to update. It only installs when a newer release
+exists, and keeps your data.
 
 ## Adding a node
 
@@ -150,8 +154,11 @@ cd dns-ui
 ./build.sh
 ```
 
-The binaries are written to `dist/`. To install one, give its path to the
-installer.
+The binaries are written to `dist/`. To install one, point the installer at it:
+
+```sh
+DNS_UI_BIN=dist/dns-ui-linux-amd64 bash install.sh
+```
 
 ## License
 

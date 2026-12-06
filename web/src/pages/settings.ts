@@ -5,14 +5,14 @@ interface Listener { proto: string; ip: string; port: number; path?: string; ena
 interface Settings {
   general: { listen_ip: string; port: number; path: string; domain: string; whitelist: boolean; public_limit_gb: number; public_speed_mbps: number; retention: boolean };
   ssl: { method: string; email: string; http_port: number; cf_token: string; cert_path: string; key_path: string; auto_renew: boolean };
-  cert: { domain: string; issuer: string; expires: number; days: number; valid: boolean };
+  cert: { domain: string; issuer: string; expires: number; days: number; valid: boolean; short: boolean };
   dns: { listeners: Listener[]; upstreams: string[]; cache: boolean; ttl: number };
   geo: { interval_h: number };
   telegram: { enabled: boolean; token: string; chat_id: string; via: number; notify: { login: boolean; failed_login: boolean; node_down: boolean; cert_expiry: boolean }; backup: boolean; backup_interval_h: number; backup_password: string };
   api: { enabled: boolean };
   update: { nodes_too: boolean; check_daily: boolean; last_check: number; latest: string; latest_date: string; notes: string[] };
   account: { username: string; totp: boolean };
-  base_url: string; version: string; built: string;
+  base_url: string; server_ip: string; version: string; built: string;
 }
 
 const inp = (id: string) => $<HTMLInputElement>(id);
@@ -36,13 +36,16 @@ start(async () => {
   let logInfo: { retention: boolean; size: number; free: number; per_month: number } | null = null;
 
   // ---- general ----
+  // the mode is switched from the top bar; here only the rows for the current one show
   function pub() {
-    document.querySelectorAll<HTMLElement>('[data-public]').forEach(r => { r.style.opacity = inp('wl').checked ? '.45' : '1'; r.querySelectorAll('input').forEach(i => { (i as HTMLInputElement).disabled = inp('wl').checked; }); });
+    const wl = S.general.whitelist;
+    document.querySelectorAll<HTMLElement>('[data-public]').forEach(r => { r.hidden = wl; });
+    document.querySelectorAll<HTMLElement>('[data-wl]').forEach(r => { r.hidden = !wl; });
   }
   function fillGeneral() {
     const g = S.general;
     inp('g-ip').value = g.listen_ip; inp('g-port').value = String(g.port); inp('g-path').value = g.path; inp('g-domain').value = g.domain;
-    inp('wl').checked = g.whitelist; inp('g-plimit').value = String(g.public_limit_gb); inp('g-pspeed').value = String(g.public_speed_mbps);
+    inp('g-plimit').value = String(g.public_limit_gb); inp('g-pspeed').value = String(g.public_speed_mbps);
     inp('ret').checked = g.retention; retDraw(); pub();
   }
   function retDraw() {
@@ -53,7 +56,7 @@ start(async () => {
   async function saveGeneral(extra: Record<string, unknown> = {}) {
     const g = Object.assign({}, S.general, {
       listen_ip: inp('g-ip').value.trim(), port: +inp('g-port').value, path: inp('g-path').value.trim(), domain: inp('g-domain').value.trim(),
-      whitelist: inp('wl').checked, public_limit_gb: +inp('g-plimit').value || 0, public_speed_mbps: +inp('g-pspeed').value || 0, retention: inp('ret').checked,
+      public_limit_gb: +inp('g-plimit').value || 0, public_speed_mbps: +inp('g-pspeed').value || 0, retention: inp('ret').checked,
     }, extra);
     const r = await put<{ redirect?: string }>('settings/general', g);
     S.general = g;
@@ -62,7 +65,6 @@ start(async () => {
     refreshStatus();
   }
   fillGeneral();
-  inp('wl').addEventListener('change', () => { pub(); saveGeneral().catch(e => { fail(e); inp('wl').checked = !inp('wl').checked; pub(); }); });
   get('logs/info').then(i => { logInfo = i; $('ret-size').textContent = bytes(i.size); retDraw(); }).catch(() => { /* ignore */ });
   inp('ret').addEventListener('change', () => {
     if (inp('ret').checked) { saveGeneral({ retention: true }).catch(fail); retDraw(); return; }
@@ -91,11 +93,22 @@ start(async () => {
     inp('ssl-cf').value = s.cf_token; inp('ssl-cert').value = s.cert_path; inp('ssl-key').value = s.key_path; inp('ssl-renew').checked = s.auto_renew;
     if (c && c.domain) {
       $('cert-name').textContent = c.domain;
-      $('cert-sub').textContent = c.issuer + ' · expires ' + dateOnly(c.expires);
-      $('cert-pill').className = 'pill ' + (!c.valid ? 'pill--error' : c.days < 14 ? 'pill--warn' : 'pill--ok');
-      $('cert-pill').textContent = c.valid ? 'Valid · ' + c.days + ' days' : 'Expired';
+      $('cert-sub').textContent = c.issuer + ' · expires ' + dateOnly(c.expires) + (c.short ? ' · short-lived, renews every few days' : '');
+      $('cert-pill').className = 'pill ' + (!c.valid ? 'pill--error' : c.days < (c.short ? 1 : 14) ? 'pill--warn' : 'pill--ok');
+      $('cert-pill').textContent = c.valid ? 'Valid · ' + (c.days < 1 ? 'under a day' : c.days + (c.days === 1 ? ' day' : ' days')) : 'Expired';
     }
+    const ip = S.server_ip;
+    $('use-ip').hidden = !ip;
+    $('use-ip').textContent = 'Use this server\'s IP (' + ip + ')';
     sslFields();
+  }
+  $('use-ip').addEventListener('click', () => { inp('g-domain').value = S.server_ip; inp('g-domain').focus(); });
+  // the address lives in the general settings; it is saved with the SSL ones
+  async function saveAddress() {
+    const d = inp('g-domain').value.trim().toLowerCase();
+    if (d === S.general.domain) return;
+    await put('settings/general', { domain: d });
+    S.general.domain = d;
   }
   fillSSL();
   sel('ssl-m').addEventListener('change', sslFields);
@@ -103,6 +116,7 @@ start(async () => {
   $('ssl-go').addEventListener('click', async () => {
     const b = $('ssl-go'); b.classList.add('busy'); const old = b.textContent; b.textContent = sel('ssl-m').value === 'custom' ? 'Loading…' : 'Asking Let\'s Encrypt…';
     try {
+      await saveAddress();
       await put('settings/ssl', sslBody());
       const r = await post<{ cert: Settings['cert']; reload: boolean }>('ssl/obtain');
       S.cert = r.cert; fillSSL();
@@ -277,7 +291,7 @@ start(async () => {
     b.classList.add('busy');
     try {
       if (sec === 'general') await saveGeneral();
-      else if (sec === 'ssl') { const r = await put<{ reload?: boolean }>('settings/ssl', sslBody()); toast('Saved'); if (r.reload) setTimeout(() => location.reload(), 1500); }
+      else if (sec === 'ssl') { await saveAddress(); const r = await put<{ reload?: boolean }>('settings/ssl', sslBody()); toast('Saved'); if (r.reload) setTimeout(() => location.reload(), 1500); }
       else if (sec === 'dns') {
         const ls = S.dns.listeners.map((l, i) => {
           const q = (k: string) => document.querySelector<HTMLInputElement>('[data-l="' + i + '"][data-k="' + k + '"]');

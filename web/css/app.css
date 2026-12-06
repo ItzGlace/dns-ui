@@ -258,6 +258,8 @@
 .set-row small{ display:block; font-size:calc(11.5px*var(--fs)); color:var(--text-3); margin-top:2px; }
 .set-row .ctl{ width:300px; flex-shrink:0; display:flex; justify-content:flex-end; gap:8px; }
 .set-row .ctl .input,.set-row .ctl .select{ width:100%; }
+.set-row .ctl-col{ flex-direction:column; align-items:flex-end; }
+.set-row b .opt{ font-weight:400; color:var(--text-3); }
 @media (max-width:760px){ .set-row{ flex-wrap:wrap; } .set-row .ctl{ width:100%; justify-content:flex-start; } }
 .set-foot{ display:flex; justify-content:flex-end; gap:8px; padding:12px 0 14px; border-top:1px solid var(--border); }
 .head .btn-row{ flex-wrap:nowrap; }
@@ -266,26 +268,23 @@
 
 /* ===== motion ===== */
 @keyframes rise{ from{ opacity:0; transform:translateY(8px); } to{ opacity:1; transform:none; } }
+@keyframes enter{ from{ opacity:0; transform:translateY(3px); } to{ opacity:1; transform:none; } }
 @keyframes fadeIn{ from{ opacity:0; } to{ opacity:1; } }
 @keyframes fadeOut{ from{ opacity:1; } to{ opacity:0; } }
 @keyframes dlgOut{ from{ opacity:1; transform:none; } to{ opacity:0; transform:translateY(6px) scale(.98); } }
 @keyframes drop{ from{ opacity:0; transform:translateY(-4px); } to{ opacity:1; transform:none; } }
 @keyframes pop{ from{ opacity:0; transform:scale(.85); } to{ opacity:1; transform:none; } }
 
-/* page entrance, staggered by section */
-.content > *{ animation:rise .38s cubic-bezier(.2,.7,.2,1) backwards; }
+/* page entrance: one short fade, so moving between pages feels instant */
+.content > *{ animation:enter .16s ease-out backwards; }
 /* 'backwards' and not 'both': a transform that stays applied after the animation would make
    every section its own stacking layer, and later sections would paint over menus. */
-.content > *:nth-child(2){ animation-delay:.04s; } .content > *:nth-child(3){ animation-delay:.08s; }
-.content > *:nth-child(4){ animation-delay:.12s; } .content > *:nth-child(5){ animation-delay:.16s; }
-.cards > *{ animation:rise .38s cubic-bezier(.2,.7,.2,1) backwards; }
-.cards > *:nth-child(2){ animation-delay:.05s; } .cards > *:nth-child(3){ animation-delay:.1s; } .cards > *:nth-child(4){ animation-delay:.15s; }
-.cards > *:nth-child(5){ animation-delay:.2s; } .cards > *:nth-child(6){ animation-delay:.25s; }
-.lt tbody tr{ animation:fadeIn .3s ease backwards; transition:background var(--dur-fast); }
-body.leaving .content{ opacity:0; transform:translateY(4px); transition:opacity .14s ease, transform .14s ease; }
+.cards > *{ animation:enter .16s ease-out backwards; }
+.cards.drawn > *{ animation:none; } /* the Nodes page redraws every few seconds: no replay */
+.lt tbody tr{ animation:fadeIn .16s ease backwards; transition:background var(--dur-fast); }
 
 /* tabs and panes */
-.pane.on,.spane.on{ animation:rise .26s cubic-bezier(.2,.7,.2,1); }
+.pane.on,.spane.on{ animation:enter .14s ease-out; }
 .vtab,.tab{ transition:background var(--dur-fast),color var(--dur-fast),border-color var(--dur-fast); }
 
 /* modals: fade the backdrop, lift the dialog; reverse on close */
@@ -301,7 +300,6 @@ body.leaving .content{ opacity:0; transform:translateY(4px); transition:opacity 
 .node{ transition:border-color var(--dur-fast),transform var(--dur-fast),box-shadow var(--dur-fast); }
 .node:hover{ transform:translateY(-2px); box-shadow:var(--shadow-md); }
 .add-card{ transition:border-color var(--dur-fast),color var(--dur-fast),background var(--dur-fast); }
-[data-public]{ transition:opacity .2s ease; }
 
 /* smooth theme switch */
 html.theme-anim, html.theme-anim *{ transition:background-color .3s ease, border-color .3s ease, color .3s ease, fill .3s ease !important; }
@@ -473,6 +471,8 @@ html.theme-anim, html.theme-anim *{ transition:background-color .3s ease, border
 /* update pill in the top bar */
 .pill--update{ background:var(--info-weak); color:var(--info); text-decoration:none; transition:filter var(--dur-fast); }
 .pill--update:hover{ filter:brightness(1.1); }
+.pill-btn{ border:0; font-family:inherit; cursor:pointer; transition:filter var(--dur-fast); }
+.pill-btn:hover{ filter:brightness(1.18); } .pill-btn:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
 .pill--update .dot{ background:var(--info); }
 
 /* ---------- toasts (save results, errors) ---------- */

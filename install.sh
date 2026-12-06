@@ -4,8 +4,9 @@
 #
 #   bash <(curl -fsSL https://raw.githubusercontent.com/Sir-MmD/dns-ui/main/install.sh)
 #
-# It installs a GitHub release, or a binary file you name (for example one from build.sh).
-# When DNS-UI is already installed it updates it and keeps all its data.
+# It installs the latest GitHub release. On a server that already has DNS-UI it updates it when
+# a newer release exists, and keeps all its data. To install a build of your own instead (from
+# build.sh), name it in DNS_UI_BIN: DNS_UI_BIN=./dist/dns-ui-linux-amd64 bash install.sh
 set -euo pipefail
 export LC_ALL=C
 
@@ -198,51 +199,60 @@ fi
 
 # --- questions -----------------------------------------------------------------------------
 
-# VERSION and SIZE for a release, or FILE for a local binary (copied to $TMP/dns-ui)
-VERSION='' SIZE=0 FILE=''
-ask_source() {
-  local latest def='' a
-  latest=$(curl -fsI -m 15 "https://github.com/$REPO/releases/latest" 2>/dev/null | tr -d '\r' |
-    sed -n 's#^[Ll]ocation: .*/tag/##p') || true
-  if [ -n "$latest" ]; then
-    def=$latest
-  elif [ -f "./dns-ui-linux-$ARCH" ]; then
-    def=./dns-ui-linux-$ARCH
-  fi
-  if [ -n "$OLD" ]; then msg "DNS-UI $OLD is installed ($ROLE), its data is kept"; fi
-  msg "Version to install (latest release: ${latest:-none})"
-  while :; do
-    ask "Enter a version or the path of a binary${def:+ (default=$def)}: "
-    a=${REPLY:-$def}
-    if [ -z "$a" ]; then
-      error "there is no release yet: enter the path of a dns-ui-linux-$ARCH file"
-      continue
-    fi
-    if [[ $a == */* ]] || [ -f "$a" ]; then
-      if [ ! -f "$a" ]; then error "no such file: $a"; continue; fi
-      # the ELF machine field, since qemu can make a binary for another CPU run here
-      case $(od -An -tx1 -j18 -N2 "$a" 2>/dev/null | tr -d ' \n') in
-        3e00) [ "$ARCH" = amd64 ] || { error "$a is for amd64, this server is $ARCH"; continue; } ;;
-        b700) [ "$ARCH" = arm64 ] || { error "$a is for arm64, this server is $ARCH"; continue; } ;;
-        *) error "$a is not a DNS-UI binary for this server ($ARCH)"; continue ;;
-      esac
-      cp "$a" "$TMP/dns-ui" && chmod 755 "$TMP/dns-ui"
-      VERSION=$("$TMP/dns-ui" version 2>/dev/null | awk '{ print $2 }') || VERSION=''
-      if [ -z "$VERSION" ]; then error "$a is not a DNS-UI binary for this server ($ARCH)"; continue; fi
-      FILE=$(realpath "$a")
-      return
-    fi
-    [[ $a == v* ]] || a=v$a
-    if ! [[ $a =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-      error "invalid version: $REPLY (write it like 1.2.3 or v1.2.3)"
-      continue
-    fi
-    SIZE=$(remote_size "https://github.com/$REPO/releases/download/$a/dns-ui-linux-$ARCH")
-    if [ "$SIZE" = 0 ]; then error "release $a has no dns-ui-linux-$ARCH"; continue; fi
-    VERSION=$a
+# newer A B: whether version A comes after B (v1.2.10 after v1.2.9, v1.2.3 after v1.2.3-beta1)
+newer() {
+  local a=${1#v} b=${2#v} ab bb
+  [ "$a" != "$b" ] || return 1
+  ab=${a%%-*} bb=${b%%-*}
+  if [ "$ab" = "$bb" ]; then
+    [[ $a == *-* ]] || return 0
+    [[ $b == *-* ]] || return 1
+    [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n 1)" = "$a" ]
     return
-  done
+  fi
+  [ "$(printf '%s\n%s\n' "$ab" "$bb" | sort -V | tail -n 1)" = "$ab" ]
 }
+
+# VERSION and SIZE of the latest release, or FILE and VERSION of the binary in DNS_UI_BIN
+# (copied to $TMP/dns-ui)
+VERSION='' SIZE=0 FILE=''
+find_release() {
+  local a=${DNS_UI_BIN:-} hdrs
+  if [ -n "$a" ]; then
+    [ -f "$a" ] || die "DNS_UI_BIN: no such file: $a"
+    # the ELF machine field, since qemu can make a binary for another CPU run here
+    case $(od -An -tx1 -j18 -N2 "$a" 2>/dev/null | tr -d ' \n') in
+      3e00) [ "$ARCH" = amd64 ] || die "$a is for amd64, this server is $ARCH" ;;
+      b700) [ "$ARCH" = arm64 ] || die "$a is for arm64, this server is $ARCH" ;;
+      *) die "$a is not a DNS-UI binary for this server ($ARCH)" ;;
+    esac
+    cp "$a" "$TMP/dns-ui" && chmod 755 "$TMP/dns-ui"
+    VERSION=$("$TMP/dns-ui" version 2>/dev/null | awk '{ print $2 }') || VERSION=''
+    [ -n "$VERSION" ] || die "$a is not a DNS-UI binary for this server ($ARCH)"
+    FILE=$(realpath "$a")
+    return
+  fi
+  msg "Checking the latest release..."
+  hdrs=$(curl -fsI -m 15 "https://github.com/$REPO/releases/latest" 2>/dev/null) ||
+    die "cannot reach github.com to find the latest release"
+  VERSION=$(tr -d '\r' <<<"$hdrs" | sed -n 's#^[Ll]ocation: .*/tag/##p')
+  [ -n "$VERSION" ] || die "github.com/$REPO has no release yet"
+  [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "unexpected release name: $VERSION"
+  SIZE=$(remote_size "https://github.com/$REPO/releases/download/$VERSION/dns-ui-linux-$ARCH")
+  [ "$SIZE" != 0 ] || die "release $VERSION has no dns-ui-linux-$ARCH"
+}
+
+# the address this server uses to reach the internet, like the panel finds it (no lookup service)
+server_ip() {
+  ip -4 route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }'
+}
+private_ip() { [[ $1 =~ ^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|169\.254\.) ]]; }
+valid_ipv4() {
+  local IFS=. o
+  [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  for o in $1; do ((10#$o <= 255)) || return 1; done
+}
+valid_domain() { [[ ${#1} -le 253 && $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; }
 
 # USER_NAME, PASS, PORT and WPATH for a new install
 MODE=random USER_NAME='' PASS='' PORT='' WPATH=''
@@ -304,6 +314,54 @@ ask_signin() {
   done
 }
 
+# SSL_MODE none, domain or ip, with SSL_HOST and the optional SSL_EMAIL
+SSL_MODE=none SSL_HOST='' SSL_EMAIL=''
+ask_ssl() {
+  local ip res
+  ip=$(server_ip)
+  echo
+  msg "HTTPS for the panel"
+  printf '   1) none, plain HTTP\n   2) Let'"'"'s Encrypt for a domain\n   3) Let'"'"'s Encrypt for this server'"'"'s IP address%s\n\n' "${ip:+ ($ip)}"
+  while :; do
+    ask "Enter a number (default=1): "
+    case ${REPLY:-1} in
+      1) SSL_MODE=none; return ;;
+      2) SSL_MODE=domain; break ;;
+      3) SSL_MODE=ip; break ;;
+      *) error "invalid value: $REPLY" ;;
+    esac
+  done
+  echo
+  if [ "$SSL_MODE" = domain ]; then
+    while :; do
+      ask "Enter the domain, like panel.example.com: "
+      SSL_HOST=$(tr '[:upper:]' '[:lower:]' <<<"$REPLY" | tr -d '[:space:]')
+      valid_domain "$SSL_HOST" && break
+      error "invalid domain: $REPLY"
+    done
+    res=$(getent ahostsv4 "$SSL_HOST" 2>/dev/null | awk '{ print $1 }' | sort -u | tr '\n' ' ') || res=''
+    if [ -z "$res" ]; then
+      warn "$SSL_HOST does not resolve yet: point it to this server before Let's Encrypt checks it"
+    elif [ -n "$ip" ] && ! private_ip "$ip" && [[ " $res" != *" $ip "* ]]; then
+      warn "$SSL_HOST points to ${res% }, not to this server ($ip)"
+    fi
+  else
+    while :; do
+      ask "Enter the IP address${ip:+ (default=$ip)}: "
+      SSL_HOST=${REPLY:-$ip}
+      valid_ipv4 "$SSL_HOST" && break
+      error "invalid IPv4 address: $SSL_HOST"
+    done
+    if private_ip "$SSL_HOST"; then warn "$SSL_HOST is a private address: Let's Encrypt cannot reach it"; fi
+  fi
+  while :; do
+    ask "Enter an email for expiry notices (optional): "
+    SSL_EMAIL=$(tr -d '[:space:]' <<<"$REPLY")
+    [ -z "$SSL_EMAIL" ] || [[ $SSL_EMAIL =~ ^[^@]+@[^@]+\.[^@]+$ ]] && break
+    error "invalid email: $REPLY"
+  done
+}
+
 confirm() {
   echo
   printf '%sPackages (1)%s dns-ui-%s\n\n' "$BOLD" "$OFF" "$VERSION"
@@ -322,10 +380,18 @@ confirm() {
       label "Sign-in:" "username $USER_NAME"
     fi
     label "Panel:" "port $PORT, path $WPATH"
+    case $SSL_MODE in
+      none) label "HTTPS:" "none" ;;
+      *) label "HTTPS:" "Let's Encrypt for $SSL_HOST$([ "$SSL_MODE" = ip ] && echo ", short-lived")" ;;
+    esac
   fi
-  if [ "$OLD" = "$VERSION" ]; then
+  if [ -n "$FILE" ] && [ "$OLD" = "$VERSION" ]; then
     echo
-    warn "dns-ui $VERSION is up to date, reinstalling"
+    warn "dns-ui $VERSION is installed already, reinstalling"
+  fi
+  if [ "$SSL_MODE" != none ]; then
+    echo
+    warn "Let's Encrypt checks this server on port 80: keep it open"
   fi
   echo
   if [ -n "$OLD" ]; then
@@ -335,8 +401,22 @@ confirm() {
   fi
 }
 
-ask_source
-if [ -z "$OLD" ]; then ask_signin; fi
+find_release
+if [ -n "$OLD" ] && [ -z "$FILE" ] && [ "$OLD" != unknown ]; then
+  if [ "$OLD" = "$VERSION" ]; then
+    msg "DNS-UI $OLD is installed ($ROLE) and up to date"
+    exit 0
+  fi
+  if ! newer "$VERSION" "$OLD"; then
+    msg "DNS-UI $OLD is installed ($ROLE), newer than the latest release ($VERSION)"
+    exit 0
+  fi
+  msg "DNS-UI $OLD is installed ($ROLE), $VERSION is available"
+fi
+if [ -z "$OLD" ]; then
+  ask_signin
+  ask_ssl
+fi
 confirm
 
 # --- install -------------------------------------------------------------------------------
@@ -395,6 +475,15 @@ if [ -z "$OLD" ]; then
   # the password goes in the environment, which ps does not show to other users
   DNS_UI_PASSWORD=$PASS quiet "saving the sign-in" "$BIN" setting --username "$USER_NAME" \
     --port "$PORT" --path "$WPATH"
+  if [ "$SSL_MODE" != none ]; then
+    if "$BIN" setting -h 2>&1 | grep -q -- '-ssl'; then
+      quiet "saving the HTTPS settings" "$BIN" setting --domain "$SSL_HOST" --ssl http \
+        ${SSL_EMAIL:+--email "$SSL_EMAIL"}
+    else
+      warn "this version cannot set up HTTPS here: use Settings > SSL in the panel"
+      SSL_MODE=none
+    fi
+  fi
 fi
 
 # signin shows what a new install needs; it is shown even when the first start fails, since
@@ -411,6 +500,7 @@ signin() {
 }
 
 msg "Starting DNS-UI..."
+STARTED=$(date +%s)
 systemctl enable dns-ui >/dev/null 2>&1
 systemctl restart dns-ui
 sleep 2
@@ -433,6 +523,25 @@ if [ -n "$OLD" ]; then
   exit 0
 fi
 
+# the panel asks Let's Encrypt a few seconds after it starts
+if [ "$SSL_MODE" != none ]; then
+  msg "Getting a certificate for $SSL_HOST from Let's Encrypt..."
+  got='' why=''
+  for _ in $(seq 1 60); do
+    sleep 2
+    if "$BIN" uri 2>/dev/null | grep -q '^https://'; then got=1; break; fi
+    why=$(journalctl -u dns-ui --since "@$STARTED" -o cat 2>/dev/null | grep 'certificate renewal failed' |
+      tail -n 1 | sed -n 's/.* err=//p' | sed 's/^"//; s/"$//') || why=''
+    if [ -n "$why" ]; then break; fi
+  done
+  if [ -n "$got" ]; then
+    echo " the panel now uses HTTPS"
+  else
+    warn "no certificate yet${why:+: $why}"
+    warn "the panel works on HTTP for now: try again from Settings > SSL"
+  fi
+fi
+
 msg "DNS-UI $VERSION is installed"
 signin
-echo "Set a domain and a certificate in Settings > SSL, then use https."
+if [ "$SSL_MODE" = none ]; then echo "To use HTTPS later, open Settings > SSL."; fi

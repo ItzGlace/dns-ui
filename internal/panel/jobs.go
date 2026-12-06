@@ -14,7 +14,16 @@ func (p *Panel) jobs(ctx context.Context) {
 	minute := time.NewTicker(time.Minute)
 	defer usage.Stop()
 	defer minute.Stop()
-	lastPrune, lastRenew := time.Time{}, time.Time{}
+	// the first certificate check runs soon after start, so a new install gets its certificate
+	// at once (the Layer 7 listener has port 80 by then and answers the challenge)
+	lastPrune, lastRenew := time.Time{}, time.Now()
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			p.acme.renew(ctx)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -37,7 +46,7 @@ func (p *Panel) jobs(ctx context.Context) {
 			p.geoJob(ctx)
 			p.updateJob(ctx)
 			p.backupJob(ctx)
-			if now.Sub(lastRenew) > 12*time.Hour {
+			if now.Sub(lastRenew) >= time.Hour { // short-lived IP certificates last about 6 days
 				lastRenew = now
 				go p.acme.renew(ctx)
 			}

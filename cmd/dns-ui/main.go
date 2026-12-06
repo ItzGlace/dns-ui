@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -161,6 +162,9 @@ func setting(args []string) error {
 	port := fs.Int("port", 0, "panel port")
 	path := fs.String("path", "", "panel path, like /secret/")
 	reset2fa := fs.Bool("reset-2fa", false, "turn two-factor sign-in off")
+	domain := fs.String("domain", "", "panel address for SSL and node links: a domain or an IP address")
+	sslMethod := fs.String("ssl", "", "none, or http for Let's Encrypt (a certificate is asked for once the panel runs)")
+	email := fs.String("email", "", "email for Let's Encrypt (optional)")
 	show := fs.Bool("show", false, "print the current settings")
 	fs.Parse(args)
 	if *pass == "" {
@@ -209,11 +213,38 @@ func setting(args []string) error {
 		}
 		gen.Path = p
 	}
-	if *port != 0 || *path != "" {
+	if *domain != "" {
+		d := strings.ToLower(strings.TrimSpace(*domain))
+		if !config.ValidHost(d) {
+			return errors.New("the address must be a domain like panel.example.com or an IP address")
+		}
+		gen.Domain = d
+	}
+	if *port != 0 || *path != "" || *domain != "" {
 		if err := db.PutJSON(config.KeyGeneral, gen); err != nil {
 			return err
 		}
 		fmt.Println("Panel address changed. Restart to apply: systemctl restart dns-ui")
+	}
+	if *sslMethod != "" || *email != "" {
+		ssl := config.LoadSSL(db)
+		switch *sslMethod {
+		case "":
+		case "none", "http":
+			ssl.Method = *sslMethod
+		default:
+			return errors.New("--ssl is none or http")
+		}
+		if *email != "" {
+			ssl.Email = strings.TrimSpace(*email)
+		}
+		if ssl.Method == "http" && gen.Domain == "" {
+			return errors.New("Let's Encrypt needs the panel address: give --domain too")
+		}
+		if err := db.PutJSON(config.KeySSL, ssl); err != nil {
+			return err
+		}
+		fmt.Println("SSL changed.")
 	}
 	if *reset2fa {
 		a, err := db.FirstAdmin()
@@ -230,7 +261,7 @@ func setting(args []string) error {
 		if a != nil {
 			name = a.Username
 		}
-		fmt.Printf("Username: %s\nPort: %d\nPath: %s\nDomain: %s\n", name, gen.Port, gen.Path, gen.Domain)
+		fmt.Printf("Username: %s\nPort: %d\nPath: %s\nDomain: %s\nSSL: %s\n", name, gen.Port, gen.Path, gen.Domain, config.LoadSSL(db).Method)
 	}
 	return nil
 }
@@ -240,7 +271,10 @@ func panelURI(db *store.DB) string {
 	ssl := config.LoadSSL(db)
 	scheme := "http"
 	if ssl.Method != "none" && ssl.Method != "" {
-		scheme = "https"
+		// https only once there is a certificate: Let's Encrypt may not have answered yet
+		if _, err := tls.LoadX509KeyPair(ssl.CertPath, ssl.KeyPath); err == nil {
+			scheme = "https"
+		}
 	}
 	host := gen.Domain
 	if host == "" {

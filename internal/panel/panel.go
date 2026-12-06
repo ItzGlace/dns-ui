@@ -5,7 +5,9 @@ package panel
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -119,12 +121,12 @@ func (p *Panel) Run(ctx context.Context) error {
 	defer p.DNS.Stop()
 
 	go p.nodes.run(ctx)
-	go p.jobs(ctx)
 	p.web = newWebServer(p)
 	if err := p.web.start(); err != nil {
 		return err
 	}
 	defer p.web.stop()
+	go p.jobs(ctx) // after p.web is set: a certificate renewal can restart the web server
 	// after a self-update with "update nodes too": once the nodes are connected, move them to
 	// this version as well
 	go func() {
@@ -204,7 +206,11 @@ func (p *Panel) loadCert() error {
 	}
 	c, err := tls.LoadX509KeyPair(s.CertPath, s.KeyPath)
 	if err != nil {
-		p.Log.Warn("certificate not loaded", "comp", "acme", "err", err)
+		if errors.Is(err, fs.ErrNotExist) && (s.Method == "http" || s.Method == "cf") {
+			p.Log.Info("no certificate yet, Let's Encrypt is asked shortly", "comp", "acme")
+		} else {
+			p.Log.Warn("certificate not loaded", "comp", "acme", "err", err)
+		}
 		return err
 	}
 	p.certMu.Lock()

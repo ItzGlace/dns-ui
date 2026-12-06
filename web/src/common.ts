@@ -143,7 +143,7 @@ export function renderRail() {
   let h = '<div class="brand"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><use href="#logo"></use></svg><span>DNS-UI</span></div><nav class="rail-nav" aria-label="Primary">';
   for (const n of NAV) {
     const off = n[0] === 'clients' && !wl;
-    h += '<a href="' + n[3] + '" class="rail-item' + (off ? ' is-off' : '') + (n[0] === active ? ' is-active" aria-current="page' : '') + '"' + (off ? ' title="Turn on the whitelist in Settings to use Clients"' : '') + '>' + icon(n[2], 'icon-20') + '<span>' + n[1] + '</span></a>';
+    h += '<a href="' + n[3] + '" class="rail-item' + (off ? ' is-off' : '') + (n[0] === active ? ' is-active" aria-current="page' : '') + '"' + (off ? ' title="Switch to whitelist mode in the top bar to use Clients"' : '') + '>' + icon(n[2], 'icon-20') + '<span>' + n[1] + '</span></a>';
   }
   h += '</nav><div class="rail-spacer"></div>'
     + '<button type="button" class="rail-theme" data-theme-toggle aria-label="Switch between light and dark"><span class="tsw"><i>' + icon('i-sun', 'icon-14 i-sun') + icon('i-moon', 'icon-14 i-moon') + '</i></span><span>Theme</span></button>'
@@ -168,7 +168,8 @@ export function renderTopbar() {
   el.innerHTML = '<div class="topbar-inner">'
     + '<span class="chip">' + icon('i-server', 'icon-16') + esc(s ? s.host : '') + '</span>'
     + nodes
-    + (s ? (s.whitelist ? '<span class="pill pill--accent">' + icon('i-shield', 'icon-14') + 'Whitelist mode</span>' : '<span class="pill pill--warn">' + icon('i-globe', 'icon-14') + 'Public mode</span>') : '')
+    + (s ? '<button type="button" class="pill pill-btn ' + (s.whitelist ? 'pill--accent' : 'pill--warn') + '" data-mode-toggle title="Switch to ' + (s.whitelist ? 'public' : 'whitelist') + ' mode">'
+      + (s.whitelist ? icon('i-shield', 'icon-14') + 'Whitelist mode' : icon('i-globe', 'icon-14') + 'Public mode') + '</button>' : '')
     + (s ? (s.update
       ? '<a class="pill pill--update" href="settings#update" title="' + esc(s.latest) + ' is available"><span class="dot dot--live"></span>Update to ' + esc(s.latest) + '</a>'
       : '<a class="pill pill--off" href="settings#update" style="text-decoration:none" title="Up to date">' + esc(s.version) + '</a>') : '')
@@ -178,13 +179,38 @@ export function renderTopbar() {
     + '</div>';
 }
 
+const STATUS_KEY = 'dns-ui-status';
 export async function refreshStatus(): Promise<Status | null> {
   try {
     status = await get<Status>('status');
+    try { sessionStorage.setItem(STATUS_KEY, JSON.stringify(status)); } catch { /* private mode */ }
     renderRail();
     renderTopbar();
   } catch { /* keep the old one */ }
   return status;
+}
+function cachedStatus(): Status | null {
+  try { return JSON.parse(sessionStorage.getItem(STATUS_KEY) || 'null'); } catch { return null; }
+}
+
+/** whitelist or public mode, switched from the top bar pill (and the Clients page) */
+async function toggleMode() {
+  if (!status) return;
+  const toPublic = status.whitelist;
+  let none = false;
+  if (!toPublic) { try { none = (await get<unknown[]>('clients')).length === 0; } catch { /* ask anyway */ } }
+  const ok = await confirmBox(toPublic ? 'Switch to public mode?' : 'Switch to whitelist mode?',
+    toPublic
+      ? 'Anyone who can reach this server can use the resolver. Client limits stop applying; the limit per IP in Settings &gt; General applies to everyone.'
+      : 'Only the IPs on the Clients page can use the resolver, each with its own limits.' + (none ? ' <b>You have no clients yet</b>, so nobody can use it until you add one.' : ''),
+    toPublic ? 'Switch to public' : 'Switch to whitelist', toPublic);
+  if (!ok) return;
+  try {
+    await put('settings/general', { whitelist: !toPublic });
+    await refreshStatus();
+    toast(toPublic ? 'Public mode is on' : 'Whitelist mode is on');
+    setTimeout(() => location.reload(), 600);
+  } catch (e) { fail(e); }
 }
 
 // ---------- theme and theme editor (stored per admin in the database) ----------
@@ -332,14 +358,7 @@ function bindModals() {
     if (t.closest('[data-close]') || t.classList.contains('modal')) closeModals();
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(); });
-  // soft page change: fade out, then follow the link
-  document.addEventListener('click', e => {
-    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a.rail-item');
-    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || a.hasAttribute('data-logout') || a.getAttribute('href') === '#' || a.classList.contains('is-active')) return;
-    e.preventDefault(); document.body.classList.add('leaving');
-    setTimeout(() => { location.href = a.href; }, 140);
-  });
-  window.addEventListener('pageshow', () => document.body.classList.remove('leaving'));
+  document.addEventListener('click', e => { if ((e.target as HTMLElement).closest('[data-mode-toggle]')) toggleMode(); });
   document.addEventListener('click', e => {
     if (!(e.target as HTMLElement).closest('[data-logout]')) return;
     e.preventDefault();
@@ -507,8 +526,13 @@ export function start(page: (s: Status | null) => void | Promise<void>, opts: { 
     // a country without a flag file: drop the broken image (inline handlers are blocked by the CSP)
     document.addEventListener('error', e => { const t = e.target as HTMLElement; if (t && t.tagName === 'IMG' && t.classList.contains('flag')) t.remove(); }, true);
     if (opts.chrome !== false) {
+      // the status of the last page in this tab draws the rail and top bar at once; the page's
+      // own requests do not wait for a fresh one (that wait was a full round trip per page)
+      status = cachedStatus();
       renderRail(); renderTopbar();
-      await Promise.all([refreshStatus(), loadTheme()]);
+      loadTheme();
+      const fresh = refreshStatus();
+      if (!status) await fresh;
       setInterval(refreshStatus, 15000);
     }
     let lt = 0;

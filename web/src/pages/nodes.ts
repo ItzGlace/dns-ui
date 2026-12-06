@@ -46,7 +46,9 @@ start(async () => {
       + '</div></div>';
   }
   function draw() {
-    $('cards').innerHTML = nodes.map(card).join('') + '<button class="add-card" data-new>' + icon('i-plus', 'icon-20') + 'Add node</button>';
+    const cards = $('cards');
+    if (cards.childElementCount) cards.classList.add('drawn'); // the entrance plays on the first draw only
+    cards.innerHTML = nodes.map(card).join('') + '<button class="add-card" data-new>' + icon('i-plus', 'icon-20') + 'Add node</button>';
     document.querySelectorAll<SVGElement>('[data-sp]').forEach(el => {
       const n = nodes[+el.getAttribute('data-sp')!];
       spark(el, n.live.spark.length ? n.live.spark : [0, 0], n.enabled && n.live.status === 'ok' ? 's1' : 'warn');
