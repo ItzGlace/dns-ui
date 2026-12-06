@@ -175,10 +175,7 @@ func (p *Panel) applyUpdate(ctx context.Context, step func(string)) error {
 	}
 	p.DB.Audit(store.AuditEntry{Kind: "system", Event: "Panel updated", Details: version.Version + " to " + r.Tag})
 	step("restart")
-	if config.LoadUpdate(p.DB).NodesToo {
-		p.DB.PutJSON("pending_node_update", map[string]string{"version": r.Tag})
-	}
-	p.requestRestart()
+	p.requestRestart() // the nodes follow on their own (nodeupdate.go)
 	return nil
 }
 
@@ -233,35 +230,4 @@ func binarySum(ctx context.Context, arch string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("release %s has no checksum for dns-ui-linux-%s", version.Version, arch)
-}
-
-// updateNodes tells every node to fetch the panel's binary (same version) after a panel update.
-func (p *Panel) updateNodes(ctx context.Context, base string) {
-	var pending map[string]string
-	if p.DB.GetJSON("pending_node_update", &pending); pending == nil || pending["version"] != version.Version {
-		return
-	}
-	p.DB.W.Exec(`DELETE FROM settings WHERE key='pending_node_update'`)
-	nodes, _ := p.DB.Nodes()
-	for _, n := range nodes {
-		if n.Local || !n.Joined || !n.Enabled || n.Info.Version == version.Version {
-			continue
-		}
-		arch := n.Info.Arch
-		if arch == "" {
-			arch = runtime.GOARCH
-		}
-		url := base + "dl/dns-ui-linux-" + arch
-		sum, err := binarySum(ctx, arch)
-		if err != nil {
-			p.Log.Warn("node update skipped", "comp", "node:"+n.Name, "err", err)
-			continue
-		}
-		if err := p.nodes.update(ctx, n.ID, url, sum); err != nil {
-			p.Log.Warn("node update failed", "comp", "node:"+n.Name, "err", err)
-			continue
-		}
-		p.Log.Info("node updated", "comp", "node:"+n.Name, "version", version.Version)
-		time.Sleep(10 * time.Second) // one at a time
-	}
 }

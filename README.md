@@ -132,7 +132,9 @@ Run `dns-ui` as root for the server menu: show the panel address, change the
 sign-in, port or path, turn off two-factor, restart, stop, view the log or
 uninstall. Data lives in `/etc/dns-ui` and the service is `dns-ui`.
 
-Updates for the panel and all nodes are in **Settings > Update**.
+Update the panel from **Settings > Update** or by running the install command again.
+Nodes then move to the panel's version on their own, one at a time, including any
+that were offline once they are back.
 
 ## API
 

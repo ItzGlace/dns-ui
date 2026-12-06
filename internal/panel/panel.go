@@ -120,23 +120,16 @@ func (p *Panel) Run(ctx context.Context) error {
 	}
 	defer p.DNS.Stop()
 
-	go p.nodes.run(ctx)
 	p.web = newWebServer(p)
 	if err := p.web.start(); err != nil {
 		return err
 	}
 	defer p.web.stop()
-	go p.jobs(ctx) // after p.web is set: a certificate renewal can restart the web server
-	// after a self-update with "update nodes too": once the nodes are connected, move them to
-	// this version as well
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(10 * time.Second):
-		}
-		p.updateNodes(ctx, p.web.baseURL(nil))
-	}()
+	// after p.web is set: a certificate renewal restarts the web server, and a node update
+	// gives the node the panel's download address
+	go p.nodes.run(ctx)
+	go p.jobs(ctx)
+	p.DB.W.Exec(`DELETE FROM settings WHERE key='pending_node_update'`) // the old one-shot node update
 	p.Log.Info("panel started", "comp", "panel", "port", config.LoadGeneral(p.DB).Port)
 	<-ctx.Done()
 	return nil

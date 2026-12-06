@@ -27,6 +27,8 @@ type Live struct {
 	L4Maps   int      `json:"l4_maps"`
 	Spark    []int64  `json:"spark"` // bytes per 30 s, oldest first
 	Synced   bool     `json:"synced"`
+	Updating bool     `json:"updating,omitempty"`     // moving to the panel's version right now
+	UpdErr   string   `json:"update_error,omitempty"` // the last update attempt failed with this
 }
 
 type remoteNode struct {
@@ -50,6 +52,9 @@ type remoteNode struct {
 	spark    sparkline
 	wasDown  bool
 	renewTry time.Time // last certificate renewal attempt
+	updTry   time.Time // last update to the panel's version (see nodeupdate.go)
+	updating bool
+	updErr   string
 }
 
 type sparkline struct {
@@ -85,7 +90,11 @@ type nodeManager struct {
 	p      *Panel
 	mu     sync.Mutex
 	remote map[int64]*remoteNode
-	local  struct {
+	// one node update at a time (nodeupdate.go)
+	updMu      sync.Mutex
+	updRunning bool
+	updLast    time.Time
+	local      struct {
 		sync.Mutex
 		spark sparkline
 		open  int64
@@ -263,6 +272,7 @@ func (m *nodeManager) tick(ctx context.Context, r *remoteNode) {
 	}
 	m.p.ingestStats(r.id, poll.Stats)
 	m.renewCert(cctx, r, c)
+	m.syncVersion(r, poll.Hello.Version, poll.Hello.Arch)
 	for _, e := range poll.Events {
 		if a, err := netip.ParseAddr(e.Client); err == nil {
 			e.CC = m.p.Country(a)
@@ -332,7 +342,8 @@ func (m *nodeManager) live(n *store.Node) Live {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	l := Live{Version: r.hello.Version, Started: r.hello.Started, Addrs: r.hello.Addrs, Error: r.err, Open: r.open, L4Maps: r.maps,
-		Spark: r.spark.get(), Synced: r.pushed == r.cfg.Version, Latency: float64(r.latency.Microseconds()) / 1000}
+		Spark: r.spark.get(), Synced: r.pushed == r.cfg.Version, Latency: float64(r.latency.Microseconds()) / 1000,
+		Updating: r.updating, UpdErr: r.updErr}
 	if l.Version == "" {
 		l.Version, l.Addrs = n.Info.Version, n.Info.Addrs
 	}
@@ -362,17 +373,6 @@ func (m *nodeManager) restart(ctx context.Context, id int64) error {
 	c := r.client
 	r.mu.Unlock()
 	return c.Restart(ctx)
-}
-
-func (m *nodeManager) update(ctx context.Context, id int64, url, sum string) error {
-	r := m.get(id)
-	if r == nil {
-		return errors.New("node is not connected")
-	}
-	r.mu.Lock()
-	c := r.client
-	r.mu.Unlock()
-	return c.Update(ctx, url, sum)
 }
 
 // ingestStats stores a node's counters: traffic rollups and client usage.

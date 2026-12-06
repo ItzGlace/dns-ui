@@ -287,6 +287,39 @@ func (w *webServer) restartNode(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, map[string]bool{"ok": true})
 }
 
+// updateNodeNow moves a node to the panel's version now. It answers once the update has
+// started; the node list shows it as updating, then with the new version.
+func (w *webServer) updateNodeNow(rw http.ResponseWriter, r *http.Request) {
+	n, err := w.p.DB.Node(pathID(r))
+	if err != nil {
+		writeErr(rw, 404, "no such node")
+		return
+	}
+	if n.Local {
+		writeErr(rw, 400, "this server runs the panel's version already")
+		return
+	}
+	rn := w.p.nodes.get(n.ID)
+	live := w.p.nodes.live(n)
+	switch {
+	case rn == nil || live.Status != "ok":
+		writeErr(rw, 409, n.Name+" is not online")
+		return
+	case live.Updating:
+		writeErr(rw, 409, n.Name+" is updating already")
+		return
+	case live.Version == versionString():
+		writeErr(rw, 409, n.Name+" runs "+versionString()+" already")
+		return
+	case !w.p.nodes.updateSlot(true):
+		writeErr(rw, 409, "another node is updating: try again in a minute")
+		return
+	}
+	w.audit(r, "node", "Node update started", n.Name+", "+live.Version+" to "+versionString(), "ok")
+	go w.p.nodes.updateNode(rn, n.Info.Arch, live.Version)
+	writeJSON(rw, map[string]bool{"ok": true})
+}
+
 func (w *webServer) nodeToken(rw http.ResponseWriter, r *http.Request) {
 	n, err := w.p.DB.Node(pathID(r))
 	if err != nil || n.Local {

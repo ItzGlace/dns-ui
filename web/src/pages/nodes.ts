@@ -1,7 +1,7 @@
 import { $, bytes, closeModals, confirmBox, del, duration, esc, fail, flag, get, icon, openModal, patch, post, put, spark, start, status, toast } from '../common';
 
 interface Port { proto: string; from: number; to?: number }
-interface Live { status: string; last_seen: number; latency_ms: number; error?: string; version?: string; started?: number; addrs?: string[]; open: number; l4_maps: number; spark: number[]; synced: boolean }
+interface Live { status: string; last_seen: number; latency_ms: number; error?: string; version?: string; started?: number; addrs?: string[]; open: number; l4_maps: number; spark: number[]; synced: boolean; updating?: boolean; update_error?: string }
 interface Node {
   id: number; name: string; local: boolean; enabled: boolean; addr: string; addr6: string; api_port: number; l7: boolean; l4: boolean; pool: string[];
   cert_expires: number; join_expires: number; joined: boolean; cc: string; live: Live; traffic_24h: number;
@@ -29,7 +29,11 @@ start(async () => {
     const up = l.started ? duration(Date.now() / 1000 - l.started) : '-';
     const cls = !n.enabled ? '' : (!n.joined || l.status === 'warn') ? ' warn' : l.status === 'down' ? ' warn' : '';
     const certDays = n.cert_expires ? Math.floor((n.cert_expires - Date.now() / 1000) / 86400) : 0;
-    const foot = n.local ? 'Runs on the panel server' : !n.joined ? 'Run the install command on the server' : 'mTLS · cert valid ' + certDays + ' d' + (l.error ? ' · ' + esc(l.error) : '');
+    let foot = n.local ? 'Runs on the panel server' : !n.joined ? 'Run the install command on the server' : 'mTLS · cert valid ' + certDays + ' d' + (l.error ? ' · ' + esc(l.error) : '');
+    if (l.updating) foot = '<span style="color:var(--info)">Updating to ' + esc(status ? status.version : '') + '…</span>';
+    else if (l.update_error) foot += ' · <span style="color:var(--warn)" title="' + esc(l.update_error) + '">update failed</span>';
+    // another version than the panel's: it can be moved to the panel's now (it also happens on its own)
+    const canUpdate = !n.local && ok && !!vwarn && !l.updating;
     return '<div class="node' + cls + '">'
       + '<div class="n-head">' + flag(n.cc) + '<b>' + esc(n.name) + '</b>' + (n.local ? '<span class="badge">panel</span>' : '') + stateHtml(n) + '</div>'
       + '<div class="n-addr">' + esc(n.addr) + (n.l7 ? '<span class="tag tag--l7">L7</span>' : '') + (n.l4 ? '<span class="tag tag--l4">L4</span>' : '') + '</div>'
@@ -41,6 +45,7 @@ start(async () => {
       + '<div class="n-pool">Pool IPs: ' + (n.pool.length ? '<span>' + n.pool.map(esc).join(', ') + '</span>' : 'none') + (l.l4_maps ? ' · ' + l.l4_maps + ' client mappings' : '') + '</div>'
       + '<div class="n-foot"><span class="grow">' + foot + '</span>'
       + '<button class="icon-btn" data-edit="' + i + '" aria-label="Edit">' + icon('i-edit', 'icon-16') + '</button>'
+      + (canUpdate ? '<button class="icon-btn" data-update="' + i + '" aria-label="Update" title="Update to ' + esc(status!.version) + '">' + icon('i-download', 'icon-16') + '</button>' : '')
       + (n.joined || n.local ? '<button class="icon-btn" data-restart="' + i + '" aria-label="Restart" title="Restart">' + icon('i-refresh', 'icon-16') + '</button>' : '')
       + (n.local ? '' : '<button class="icon-btn danger" data-del="' + i + '" aria-label="Delete">' + icon('i-trash', 'icon-16') + '</button>')
       + '</div></div>';
@@ -147,6 +152,13 @@ start(async () => {
     const ed = t.closest('[data-edit]'); if (ed) { fill(nodes[+ed.getAttribute('data-edit')!]); openModal('m-node'); return; }
     if (t.closest('[data-new]')) { $('n-save').onclick = null; fill(null); openModal('m-node'); return; }
     const rp = t.closest('[data-rmp]'); if (rp) { pool.splice(pool.indexOf(rp.getAttribute('data-rmp')!), 1); drawPool(); return; }
+    const up = t.closest<HTMLButtonElement>('[data-update]');
+    if (up) {
+      const n = nodes[+up.getAttribute('data-update')!];
+      up.disabled = true;
+      try { await post('nodes/' + n.id + '/update'); toast(n.name + ' is updating to ' + (status ? status.version : 'the panel\'s version')); await load(); } catch (er) { fail(er); up.disabled = false; }
+      return;
+    }
     const rs = t.closest<HTMLElement>('[data-restart]');
     if (rs) {
       const n = nodes[+rs.getAttribute('data-restart')!];
