@@ -124,6 +124,7 @@ type Hello struct {
 	Started int64    `json:"started"`
 	Config  int64    `json:"config"` // version of the config in use
 	Errors  string   `json:"errors,omitempty"`
+	Docker  bool     `json:"docker,omitempty"` // runs in the Docker image: updated by pulling it
 }
 
 // Poll is the panel's periodic pull.
@@ -453,7 +454,7 @@ func geoLoop(ctx context.Context, gs *geo.Store, log *slog.Logger) {
 func (s *Server) hello() Hello {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Hello{Version: version.Version, Arch: runtime.GOARCH, Addrs: addrStrings(), Started: s.started.Unix(), Config: s.eng.Config().Version, Errors: s.cfgErr}
+	return Hello{Version: version.Version, Arch: runtime.GOARCH, Addrs: addrStrings(), Started: s.started.Unix(), Config: s.eng.Config().Version, Errors: s.cfgErr, Docker: version.Docker()}
 }
 
 func (s *Server) addEvent(c logs.Conn) {
@@ -554,6 +555,11 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 	want, err := hex.DecodeString(req.SHA256)
 	if err != nil || len(want) != sha256.Size {
 		http.Error(w, "sha256 needed", 400)
+		return
+	}
+	if version.Docker() {
+		// a new binary would be lost with the container: the image is updated instead
+		http.Error(w, version.DockerUpdate, 409)
 		return
 	}
 	exe, err := os.Executable()

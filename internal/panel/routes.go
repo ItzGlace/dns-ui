@@ -159,7 +159,7 @@ func (w *webServer) routes() []route {
 		{Method: "GET", Path: "/nodes", Group: "Nodes", Title: "List nodes", Auth: admin, Desc: "Every server, the panel itself included (local: true), with its live state, 24 h traffic and how its pool IPs are used.", Returns: "[" + nodeJSON + "]", h: w.listNodes},
 		{Method: "GET", Path: "/nodes/{id}", Group: "Nodes", Title: "Get a node", Auth: admin, Params: []param{idParam}, Returns: nodeJSON, h: w.getNode},
 		{Method: "POST", Path: "/nodes", Group: "Nodes", Title: "Add a node", Auth: admin,
-			Desc: "Adds a node and answers with its install command (install): run it on the new server as root within 30 minutes.",
+			Desc: "Adds a node and answers with its install command (install) and the same for Docker (install_docker): run one on the new server as root within 30 minutes.",
 			Params: []param{
 				p("name", "body", "string", true, ""), p("addr", "body", "string", true, "the node's public IPv4 address"),
 				p("addr6", "body", "string", false, "its public IPv6 address"), p("api_port", "body", "integer", false, "port of the node API (default 2097)"),
@@ -177,11 +177,11 @@ func (w *webServer) routes() []route {
 		{Method: "DELETE", Path: "/nodes/{id}", Group: "Nodes", Title: "Delete a node", Auth: admin, Desc: "Refused while DNS groups forward to it. Its certificate stops working at once; uninstall it on the server with dns-ui, option 9.", Params: []param{idParam}, Returns: okJSON, h: w.deleteNode},
 		{Method: "POST", Path: "/nodes/{id}/restart", Group: "Nodes", Title: "Restart a node", Auth: admin, Desc: "Restarts DNS-UI on the node (for the panel itself: its forwarding engine).", Params: []param{idParam}, Returns: okJSON, h: w.restartNode},
 		{Method: "POST", Path: "/nodes/{id}/update", Group: "Nodes", Title: "Update a node", Auth: admin,
-			Desc:   "Moves an online node to the panel's version now: it downloads the binary, checks its SHA-256 and restarts. The answer comes once the update has started; the node list shows live.updating, then the new version (or live.update_error). With nodes_too on (PUT /settings/update), nodes follow the panel on their own.",
+			Desc:   "Moves an online node to the panel's version now: it downloads the binary, checks its SHA-256 and restarts. The answer comes once the update has started; the node list shows live.updating, then the new version (or live.update_error). With nodes_too on (PUT /settings/update), nodes follow the panel on their own. A node in Docker (live.docker) is refused: pull the new image on it instead.",
 			Params: []param{idParam}, Returns: okJSON, h: w.updateNodeNow},
 		{Method: "POST", Path: "/nodes/{id}/token", Group: "Nodes", Title: "New install command", Auth: admin,
 			Desc:   "A fresh install command, valid 30 minutes. Running it on a server makes that server this node; a node joined before is replaced and its old certificate stops working.",
-			Params: []param{idParam}, Returns: `{"install": "f=$(mktemp) && curl … --join …", "expires": 1796558000}`, h: w.nodeToken},
+			Params: []param{idParam}, Returns: `{"install": "f=$(mktemp) && curl … --join …", "install_docker": "docker run -d --name dns-ui … -e DNS_UI_JOIN='…' ghcr.io/sir-mmd/dns-ui:v0.2.0", "expires": 1796558000}`, h: w.nodeToken},
 		{Method: "POST", Path: "/node/join", Group: "Nodes", Title: "Join (used by node.sh)", Auth: "node",
 			Desc: "Called by a new node with its install token, not by API clients. The token's secret never travels: both sides prove they hold it with an HMAC of the request and of the answer.", h: w.nodeJoin},
 
@@ -297,9 +297,9 @@ func (w *webServer) routes() []route {
 		{Method: "DELETE", Path: "/tokens/{id}", Group: "API tokens", Title: "Revoke a token", Auth: admin, Params: []param{idParam}, Returns: okJSON, h: w.deleteToken},
 
 		// ---- update ----
-		{Method: "GET", Path: "/update", Group: "Update", Title: "Update state", Auth: admin, Returns: `{"current": "v0.2.0", "built": "2026-12-06T10:37:07Z", "settings": {"nodes_too": true, "check_daily": true, "last_check": 1796556000, "latest": "v0.2.1", "latest_date": "2026-12-10", "notes": ["..."]}, "available": true}`, h: w.updateInfo},
+		{Method: "GET", Path: "/update", Group: "Update", Title: "Update state", Auth: admin, Returns: `{"current": "v0.2.0", "built": "2026-12-06T10:37:07Z", "settings": {"nodes_too": true, "check_daily": true, "last_check": 1796556000, "latest": "v0.2.1", "latest_date": "2026-12-10", "notes": ["..."]}, "available": true, "docker": false}`, h: w.updateInfo},
 		{Method: "POST", Path: "/update/check", Group: "Update", Title: "Look for an update", Auth: admin, Desc: "Asks GitHub for the newest release now.", Returns: `{"current": "v0.2.0", "settings": {...}, "available": true}`, h: w.updateCheck},
-		{Method: "POST", Path: "/update/apply", Group: "Update", Title: "Update now", Auth: admin, Desc: "Makes a backup, downloads the new release, checks its SHA-256, swaps the binary and restarts (then the nodes, when nodes_too is on).", Returns: `{"ok": true, "steps": ["backup", "download", "verify", "restart"]}`, h: w.updateApply},
+		{Method: "POST", Path: "/update/apply", Group: "Update", Title: "Update now", Auth: admin, Desc: "Makes a backup, downloads the new release, checks its SHA-256, swaps the binary and restarts (then the nodes, when nodes_too is on). A panel in Docker answers 409: pull the new image instead.", Returns: `{"ok": true, "steps": ["backup", "download", "verify", "restart"]}`, h: w.updateApply},
 
 		// ---- account, panel ----
 		{Method: "PUT", Path: "/account", Group: "Account", Title: "Change the account", Auth: admin,

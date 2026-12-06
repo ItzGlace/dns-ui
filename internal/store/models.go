@@ -53,6 +53,7 @@ type NodeInfo struct {
 	Started  int64    `json:"started,omitempty"`
 	LastSeen int64    `json:"last_seen,omitempty"`
 	Error    string   `json:"error,omitempty"`
+	Docker   bool     `json:"docker,omitempty"` // runs in the Docker image
 }
 
 // Node is a forwarding server. The panel server itself is the node with Local=true.

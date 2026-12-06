@@ -1,0 +1,29 @@
+# DNS-UI with Docker Compose: docker compose up -d, then docker logs dns-ui
+#
+# It uses the host's network, like the installer's service: DNS on 53, Layer 7 on 80 and 443,
+# Layer 4 with nftables. Nothing else on the server may use those ports. Layer 4 also needs IP
+# forwarding on the host: sysctl -w net.ipv4.ip_forward=1 (keep it in /etc/sysctl.conf).
+services:
+  dns-ui:
+    image: ghcr.io/sir-mmd/dns-ui:latest
+    container_name: dns-ui
+    network_mode: host
+    cap_add: [NET_ADMIN]
+    restart: unless-stopped
+    volumes:
+      - dns-ui:/etc/dns-ui
+    environment:
+      # Used on the first start only. Empty: a random sign-in, port 2053 and a random path,
+      # printed in docker logs dns-ui.
+      DNS_UI_USERNAME: ""
+      DNS_UI_PASSWORD: ""
+      DNS_UI_PORT: ""
+      DNS_UI_PATH: ""
+      # HTTPS with Let's Encrypt for a domain or this server's IP address (optional)
+      DNS_UI_DOMAIN: ""
+      DNS_UI_EMAIL: ""
+      # A node instead of a panel: the token from the panel's Add node dialog
+      DNS_UI_JOIN: ""
+      TZ: UTC
+volumes:
+  dns-ui:

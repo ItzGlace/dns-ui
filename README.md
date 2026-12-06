@@ -25,6 +25,7 @@ Gemini and Spotify.
 - Live stats and searchable logs
 - Let's Encrypt for a domain or a plain IP, two-factor sign-in, Telegram alerts and backups
 - One-click updates and a full REST API
+- Install script, or a Docker image for amd64 and arm64
 
 <table>
   <tr>
@@ -60,6 +61,28 @@ password; it can be changed later but not shown again.
 
 Run the same command again to update. It only installs when a newer release
 exists, and keeps your data.
+
+## Docker
+
+Instead of the installer, you can run the image with Docker Compose. It uses the
+host's network like the installer's service, so nothing else may use ports 53,
+80 and 443.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Sir-MmD/dns-ui/main/compose.yaml
+docker compose up -d
+docker logs dns-ui
+```
+
+The first start prints the panel address and a random sign-in. To choose them,
+set `DNS_UI_USERNAME`, `DNS_UI_PASSWORD`, `DNS_UI_PORT` and `DNS_UI_PATH` in
+`compose.yaml` before that start. `DNS_UI_DOMAIN` (a domain or the server's IP)
+and `DNS_UI_EMAIL` turn on HTTPS. Layer 4 needs IP forwarding on the host:
+`sysctl -w net.ipv4.ip_forward=1`.
+
+- Menu: `docker exec -it dns-ui dns-ui`
+- Update: `docker compose pull && docker compose up -d`
+- Nodes: the **Add node** dialog also shows a `docker run` command for the node
 
 ## Adding a node
 
@@ -128,13 +151,15 @@ sequenceDiagram
 
 ## Managing the server
 
-Run `dns-ui` as root for the server menu: show the panel address, change the
-sign-in, port or path, turn off two-factor, restart, stop, view the log or
-uninstall. Data lives in `/etc/dns-ui` and the service is `dns-ui`.
+Run `dns-ui` as root for the server menu (with Docker: `docker exec -it dns-ui
+dns-ui`): show the panel address, change the sign-in, port or path, turn off
+two-factor, restart, stop, view the log or uninstall. Data lives in
+`/etc/dns-ui` and the service is `dns-ui`.
 
-Update the panel from **Settings > Update** or by running the install command again.
-Nodes then move to the panel's version on their own, one at a time, including any
-that were offline once they are back.
+Update the panel from **Settings > Update** or by running the install command again
+(with Docker, pull the new image). Nodes then move to the panel's version on their
+own, one at a time, including any that were offline once they are back. Nodes in
+Docker update by pulling their image.
 
 ## API
 

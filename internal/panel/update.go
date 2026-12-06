@@ -103,6 +103,9 @@ func (p *Panel) UpdateAvailable() (string, bool) {
 // applyUpdate backs up, downloads the release binary for this machine, checks its SHA-256,
 // replaces the running binary and restarts. step reports progress.
 func (p *Panel) applyUpdate(ctx context.Context, step func(string)) error {
+	if version.Docker() {
+		return errors.New(version.DockerUpdate)
+	}
 	r, err := fetchRelease(ctx)
 	if err != nil {
 		return err

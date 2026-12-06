@@ -29,6 +29,7 @@ type Live struct {
 	Synced   bool     `json:"synced"`
 	Updating bool     `json:"updating,omitempty"`     // moving to the panel's version right now
 	UpdErr   string   `json:"update_error,omitempty"` // the last update attempt failed with this
+	Docker   bool     `json:"docker,omitempty"`       // runs in the Docker image: updated by pulling it
 }
 
 type remoteNode struct {
@@ -272,7 +273,7 @@ func (m *nodeManager) tick(ctx context.Context, r *remoteNode) {
 	}
 	m.p.ingestStats(r.id, poll.Stats)
 	m.renewCert(cctx, r, c)
-	m.syncVersion(r, poll.Hello.Version, poll.Hello.Arch)
+	m.syncVersion(r, poll.Hello.Version, poll.Hello.Arch, poll.Hello.Docker)
 	for _, e := range poll.Events {
 		if a, err := netip.ParseAddr(e.Client); err == nil {
 			e.CC = m.p.Country(a)
@@ -283,6 +284,7 @@ func (m *nodeManager) tick(ctx context.Context, r *remoteNode) {
 	// keep the stored info fresh for restarts of the panel
 	if n, err := m.p.DB.Node(r.id); err == nil && time.Now().Unix()-n.Info.LastSeen > 60 {
 		n.Info.Version, n.Info.Arch, n.Info.Addrs, n.Info.Started = poll.Hello.Version, poll.Hello.Arch, poll.Hello.Addrs, poll.Hello.Started
+		n.Info.Docker = poll.Hello.Docker
 		n.Info.LastSeen = time.Now().Unix()
 		n.Info.Error = poll.Hello.Errors
 		m.p.DB.SetNodeInfo(r.id, n.Info)
@@ -327,7 +329,7 @@ func (m *nodeManager) live(n *store.Node) Live {
 			addrs = append(addrs, a.String())
 		}
 		return Live{Status: "ok", LastSeen: time.Now().Unix(), Version: versionString(), Started: m.p.Started.Unix(), Addrs: addrs,
-			Open: m.local.open, L4Maps: m.local.maps, Spark: m.local.spark.get(), Synced: true}
+			Open: m.local.open, L4Maps: m.local.maps, Spark: m.local.spark.get(), Synced: true, Docker: dockerImage()}
 	}
 	if !n.Enabled {
 		return Live{Status: "off", Spark: []int64{}}
@@ -337,13 +339,13 @@ func (m *nodeManager) live(n *store.Node) Live {
 	}
 	r := m.get(n.ID)
 	if r == nil {
-		return Live{Status: "down", Spark: []int64{}, Addrs: n.Info.Addrs, Version: n.Info.Version, LastSeen: n.Info.LastSeen}
+		return Live{Status: "down", Spark: []int64{}, Addrs: n.Info.Addrs, Version: n.Info.Version, LastSeen: n.Info.LastSeen, Docker: n.Info.Docker}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	l := Live{Version: r.hello.Version, Started: r.hello.Started, Addrs: r.hello.Addrs, Error: r.err, Open: r.open, L4Maps: r.maps,
 		Spark: r.spark.get(), Synced: r.pushed == r.cfg.Version, Latency: float64(r.latency.Microseconds()) / 1000,
-		Updating: r.updating, UpdErr: r.updErr}
+		Updating: r.updating, UpdErr: r.updErr, Docker: r.hello.Docker || (r.hello.Version == "" && n.Info.Docker)}
 	if l.Version == "" {
 		l.Version, l.Addrs = n.Info.Version, n.Info.Addrs
 	}

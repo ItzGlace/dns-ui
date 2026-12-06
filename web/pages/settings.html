@@ -195,9 +195,10 @@
                 <div id="up-av" hidden><small>Available</small><b class="mono" style="color:var(--info)" id="up-new">-</b><span id="up-date"></span></div>
                 <button class="btn btn--primary" id="up-go" style="margin-left:auto" hidden><svg class="icon icon-14"><use href="#i-download"></use></svg>Update now</button>
               </div>
+              <div class="set-row" id="up-docker" hidden><div><b>Runs in Docker</b><small>Update it by pulling the new image, on the server where its compose file is:</small><div class="code" style="margin-top:8px">docker compose pull &amp;&amp; docker compose up -d</div></div></div>
               <div id="up-notes-box" hidden><div class="set-title" style="padding-top:4px" id="up-notes-t">What's new</div>
               <ul class="notes" id="up-notes"></ul></div>
-              <div class="set-row"><div><b>Update nodes too</b><small>Keeps every node on the panel's version, one at a time: after a panel update, and when a node that was offline comes back.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="up-nodes" aria-label="Update nodes too"><i></i></label></div></div>
+              <div class="set-row"><div><b>Update nodes too</b><small>Keeps every node on the panel's version, one at a time: after a panel update, and when a node that was offline comes back. Nodes in Docker update by pulling their image.</small></div><div class="ctl"><label class="switch"><input type="checkbox" id="up-nodes" aria-label="Update nodes too"><i></i></label></div></div>
               <div class="set-row"><div><b>Check for updates daily</b><small id="up-last">-</small></div><div class="ctl"><button class="btn" id="upd-check"><svg class="icon icon-14"><use href="#i-refresh"></use></svg>Check now</button><label class="switch"><input type="checkbox" id="up-daily" aria-label="Check daily"><i></i></label></div></div>
             </div>
           </section>

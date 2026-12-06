@@ -229,9 +229,12 @@ start(async () => {
   });
 
   // ---- update ----
+  let docker = false;
   function fillUpdate(u: Settings['update'], available: boolean, current: string, built?: string) {
     $('up-cur').textContent = current; $('up-built').textContent = built ? 'built ' + built.slice(0, 10) : '';
-    $('up-arrow').hidden = $('up-av').hidden = $('up-go').hidden = !available;
+    $('up-arrow').hidden = $('up-av').hidden = !available;
+    $('up-go').hidden = !available || docker; // a container is updated by pulling the image
+    $('up-docker').hidden = !docker;
     $('up-badge').hidden = !available;
     $('up-new').textContent = u.latest; $('up-date').textContent = u.latest_date ? 'released ' + u.latest_date : '';
     $('up-notes-box').hidden = !available || !u.notes || !u.notes.length;
@@ -241,7 +244,7 @@ start(async () => {
     $('up-last').textContent = u.last_check ? 'Last checked ' + ago(u.last_check) + '.' + (available ? '' : ' ' + current + ' is the newest.') : 'Not checked yet.';
     inp('up-nodes').checked = u.nodes_too; inp('up-daily').checked = u.check_daily;
   }
-  get('update').then(r => fillUpdate(r.settings, r.available, r.current, r.built)).catch(fail);
+  get('update').then(r => { docker = !!r.docker; fillUpdate(r.settings, r.available, r.current, r.built); }).catch(fail);
   const saveUpd = () => put('settings/update', { nodes_too: inp('up-nodes').checked, check_daily: inp('up-daily').checked }).catch(fail);
   inp('up-nodes').addEventListener('change', saveUpd); inp('up-daily').addEventListener('change', saveUpd);
   $('upd-check').addEventListener('click', async () => {

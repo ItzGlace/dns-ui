@@ -1,11 +1,11 @@
 import { $, bytes, closeModals, confirmBox, del, duration, esc, fail, flag, get, icon, openModal, patch, post, put, spark, start, status, toast } from '../common';
 
 interface Port { proto: string; from: number; to?: number }
-interface Live { status: string; last_seen: number; latency_ms: number; error?: string; version?: string; started?: number; addrs?: string[]; open: number; l4_maps: number; spark: number[]; synced: boolean; updating?: boolean; update_error?: string }
+interface Live { status: string; last_seen: number; latency_ms: number; error?: string; version?: string; started?: number; addrs?: string[]; open: number; l4_maps: number; spark: number[]; synced: boolean; updating?: boolean; update_error?: string; docker?: boolean }
 interface Node {
   id: number; name: string; local: boolean; enabled: boolean; addr: string; addr6: string; api_port: number; l7: boolean; l4: boolean; pool: string[];
   cert_expires: number; join_expires: number; joined: boolean; cc: string; live: Live; traffic_24h: number;
-  pool_use: Record<string, { group: string; ports: Port[] }[]>; detected: string[]; install?: string;
+  pool_use: Record<string, { group: string; ports: Port[] }[]>; detected: string[]; install?: string; install_docker?: string;
 }
 
 const PNAME: Record<string, string> = { tcp: 'TCP', udp: 'UDP', both: 'TCP+UDP' };
@@ -32,11 +32,13 @@ start(async () => {
     let foot = n.local ? 'Runs on the panel server' : !n.joined ? 'Run the install command on the server' : 'mTLS · cert valid ' + certDays + ' d' + (l.error ? ' · ' + esc(l.error) : '');
     if (l.updating) foot = '<span style="color:var(--info)">Updating to ' + esc(status ? status.version : '') + '…</span>';
     else if (l.update_error) foot += ' · <span style="color:var(--warn)" title="' + esc(l.update_error) + '">update failed</span>';
-    // another version than the panel's: it can be moved to the panel's now (it also happens on its own)
-    const canUpdate = !n.local && ok && !!vwarn && !l.updating;
+    else if (vwarn && l.docker && !n.local) foot += ' · <span style="color:var(--warn)" title="docker compose pull &amp;&amp; docker compose up -d">pull the new image</span>';
+    // another version than the panel's: it can be moved to the panel's now (it also happens on
+    // its own). A node in Docker is updated by pulling its image instead.
+    const canUpdate = !n.local && ok && !!vwarn && !l.updating && !l.docker;
     return '<div class="node' + cls + '">'
       + '<div class="n-head">' + flag(n.cc) + '<b>' + esc(n.name) + '</b>' + (n.local ? '<span class="badge">panel</span>' : '') + stateHtml(n) + '</div>'
-      + '<div class="n-addr">' + esc(n.addr) + (n.l7 ? '<span class="tag tag--l7">L7</span>' : '') + (n.l4 ? '<span class="tag tag--l4">L4</span>' : '') + '</div>'
+      + '<div class="n-addr">' + esc(n.addr) + (n.l7 ? '<span class="tag tag--l7">L7</span>' : '') + (n.l4 ? '<span class="tag tag--l4">L4</span>' : '') + (l.docker ? '<span class="tag">Docker</span>' : '') + '</div>'
       + '<div class="n-stats"><div><small>Latency</small><span>' + (n.local ? '0 ms' : ok ? l.latency_ms.toFixed(l.latency_ms < 10 ? 1 : 0) + ' ms' : 'n/a') + '</span></div>'
       + '<div><small>Traffic 24h</small><span>' + bytes(n.traffic_24h) + '</span></div>'
       + '<div><small>Uptime</small><span>' + (ok ? up : 'n/a') + '</span></div>'
@@ -97,9 +99,10 @@ start(async () => {
     if (!t.checked && i > -1) pool.splice(i, 1);
     drawDetected();
   });
-  function showCmd(cmd: string, hint?: string) {
+  function showCmd(cmd: string, hint?: string, docker?: string) {
     $('n-cmd-t').textContent = cmd; $('n-cmd-row').hidden = !cmd;
     $('n-cmd-h').textContent = hint || 'Run on the node as root. The token is valid for 30 minutes.';
+    $('n-dcmd-t').textContent = docker || ''; $('n-dcmd-row').hidden = !docker;
   }
   function fill(n: Node | null) {
     self = n;
@@ -121,6 +124,9 @@ start(async () => {
   $('n-copy').addEventListener('click', () => {
     navigator.clipboard.writeText($('n-cmd-t').textContent || '').then(() => toast('Install command copied'), () => toast('Select the command and copy it', 'err'));
   });
+  $('n-dcopy').addEventListener('click', () => {
+    navigator.clipboard.writeText($('n-dcmd-t').textContent || '').then(() => toast('Docker command copied'), () => toast('Select the command and copy it', 'err'));
+  });
   $('n-save').addEventListener('click', async () => {
     const pending = inp('n-pool-q').value.trim(); if (pending) { commitPool(pending); inp('n-pool-q').value = ''; }
     const body = { name: inp('n-name').value, addr: inp('n-addr').value, enabled: inp('n-on').checked, l7: inp('n-l7').checked, l4: inp('n-l4').checked, pool, api_port: +inp('n-port').value || 2097 };
@@ -133,7 +139,7 @@ start(async () => {
         await load();
         self = nodes.find(x => x.id === n.id) || n;
         $('n-title').textContent = 'Install ' + n.name;
-        showCmd(n.install || '');
+        showCmd(n.install || '', undefined, n.install_docker);
         $('n-save').textContent = 'Done';
         $('n-token').hidden = false;
         $('n-save').onclick = () => { closeModals(); $('n-save').onclick = null; };
@@ -143,8 +149,8 @@ start(async () => {
   $('n-token').addEventListener('click', async () => {
     if (!self) return;
     try {
-      const r = await post<{ install: string }>('nodes/' + self.id + '/token');
-      showCmd(r.install, self.joined ? 'Running this on another server replaces ' + self.name + '. The token is valid for 30 minutes.' : undefined);
+      const r = await post<{ install: string; install_docker: string }>('nodes/' + self.id + '/token');
+      showCmd(r.install, self.joined ? 'Running this on another server replaces ' + self.name + '. The token is valid for 30 minutes.' : undefined, r.install_docker);
     } catch (er) { fail(er); }
   });
   document.addEventListener('click', async e => {
@@ -170,7 +176,8 @@ start(async () => {
     const dl = t.closest('[data-del]');
     if (dl) {
       const n = nodes[+dl.getAttribute('data-del')!];
-      if (await confirmBox('Delete ' + n.name + '?', 'The panel stops using it. Uninstall it on the server with <span class="kbd">dns-ui</span>, option 9.')) {
+      const how = n.live.docker ? 'Remove its container on the server: <span class="kbd">docker rm -f dns-ui</span>.' : 'Uninstall it on the server with <span class="kbd">dns-ui</span>, option 9.';
+      if (await confirmBox('Delete ' + n.name + '?', 'The panel stops using it. ' + how)) {
         try { await del('nodes/' + n.id); toast(n.name + ' deleted'); await load(); } catch (er) { fail(er); }
       }
     }

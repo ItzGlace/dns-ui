@@ -83,6 +83,7 @@
       </div></div>
       <div class="frow" id="n-port-row"><label for="n-port">Node port</label><div><input class="input mono" id="n-port" value="2097" style="max-width:120px"><div class="hint">The panel reaches the node here (TCP, mTLS). Open it in the node's firewall.</div></div></div>
       <div class="frow" id="n-cmd-row" hidden><label>Install</label><div><div class="code" id="n-cmd"><span id="n-cmd-t"></span><button class="copy" id="n-copy" aria-label="Copy"><svg class="icon icon-14"><use href="#i-copy"></use></svg></button></div><div class="hint" id="n-cmd-h">Run on the node as root. The token is valid for 30 minutes.</div></div></div>
+      <div class="frow" id="n-dcmd-row" hidden><label>Or Docker</label><div><div class="code" id="n-dcmd"><span id="n-dcmd-t"></span><button class="copy" id="n-dcopy" aria-label="Copy"><svg class="icon icon-14"><use href="#i-copy"></use></svg></button></div><div class="hint">On a server with Docker instead: it runs the image of the panel's version and joins with the same token.</div></div></div>
     </div>
     <div class="dialog-foot"><button class="btn btn--ghost" id="n-token" hidden><svg class="icon icon-14"><use href="#i-key"></use></svg>New install command</button><span style="flex:1"></span><button class="btn" data-close id="n-cancel">Cancel</button><button class="btn btn--primary" id="n-save">Save</button></div>
   </div>

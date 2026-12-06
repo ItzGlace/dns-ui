@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/Sir-MmD/dns-ui/internal/engine"
+
+	"github.com/Sir-MmD/dns-ui/internal/version"
 )
 
 // metrics keeps short live series for the Overview (one sample every 3 s, 30 samples).
@@ -155,6 +157,13 @@ func memInfo() (used, total uint64) {
 }
 
 func osName() string {
+	if version.Docker() {
+		// the image's own OS says nothing about the server: show the host's kernel instead
+		if k, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
+			return "Docker, Linux " + strings.TrimSpace(string(k))
+		}
+		return "Docker"
+	}
 	b, err := os.ReadFile("/etc/os-release")
 	if err != nil {
 		return "Linux"

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Sir-MmD/dns-ui/internal/config"
 	"github.com/Sir-MmD/dns-ui/internal/store"
+	"github.com/Sir-MmD/dns-ui/internal/version"
 )
 
 // Nodes follow the panel's version. With "Update nodes too" on, a node that answers with
@@ -21,9 +22,10 @@ const (
 	updateRetry  = time.Hour        // after a failed attempt, or one the node did not take
 )
 
-// syncVersion starts an update of r when it runs another version than the panel.
-func (m *nodeManager) syncVersion(r *remoteNode, ver, arch string) {
-	if ver == versionString() {
+// syncVersion starts an update of r when it runs another version than the panel. A node in
+// Docker is left alone: its image is what gets updated (the node card says so).
+func (m *nodeManager) syncVersion(r *remoteNode, ver, arch string, docker bool) {
+	if ver == versionString() || docker {
 		r.mu.Lock()
 		r.updErr = ""
 		r.mu.Unlock()
@@ -97,3 +99,6 @@ func (m *nodeManager) updateNode(r *remoteNode, arch, from string) error {
 	m.p.DB.Audit(store.AuditEntry{Kind: "node", Event: "Node updated", Details: details})
 	return nil
 }
+
+// dockerImage reports whether this panel runs in the Docker image.
+func dockerImage() bool { return version.Docker() }

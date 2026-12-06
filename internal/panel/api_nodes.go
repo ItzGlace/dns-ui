@@ -21,12 +21,13 @@ type poolUse struct {
 
 type nodeOut struct {
 	*store.Node
-	CC       string               `json:"cc"`
-	Live     Live                 `json:"live"`
-	Traffic  int64                `json:"traffic_24h"`
-	PoolUse  map[string][]poolUse `json:"pool_use"`
-	Detected []string             `json:"detected"`
-	Install  string               `json:"install,omitempty"`
+	CC            string               `json:"cc"`
+	Live          Live                 `json:"live"`
+	Traffic       int64                `json:"traffic_24h"`
+	PoolUse       map[string][]poolUse `json:"pool_use"`
+	Detected      []string             `json:"detected"`
+	Install       string               `json:"install,omitempty"`
+	InstallDocker string               `json:"install_docker,omitempty"` // the same join for a node that runs the Docker image
 }
 
 func (w *webServer) nodeView(n *store.Node, groups []*store.Group, traffic map[int64]int64) nodeOut {
@@ -87,13 +88,17 @@ func (w *webServer) listNodes(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, out)
 }
 
-// joinToken creates a fresh install token for a node (valid 30 minutes).
-func (w *webServer) joinToken(r *http.Request, n *store.Node) (string, error) {
+// dockerRepo is the image a node in Docker runs, in the panel's version.
+const dockerRepo = "ghcr.io/sir-mmd/dns-ui"
+
+// joinToken creates a fresh install token for a node (valid 30 minutes, used once) and returns
+// the install command for a server with systemd and the docker run command for the image.
+func (w *webServer) joinToken(r *http.Request, n *store.Node) (string, string, error) {
 	secret := store.RandomAlnum(24)
 	n.JoinHash = store.Hash(secret)
 	n.JoinExpires = time.Now().Add(30 * time.Minute).Unix()
 	if err := w.p.DB.SaveNode(n); err != nil {
-		return "", err
+		return "", "", err
 	}
 	base := w.baseURL(r)
 	t := node.JoinToken{Panel: base, Secret: secret, CA: w.p.CA.Fingerprint(), NodeID: n.ID, Port: n.APIPort}
@@ -101,11 +106,15 @@ func (w *webServer) joinToken(r *http.Request, n *store.Node) (string, error) {
 	// SHA-256 (and node.sh checks the binary) instead of trusting the connection
 	sh, err := w.renderNodeSh(base)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	sum := sha256.Sum256([]byte(sh))
-	return fmt.Sprintf("f=$(mktemp) && curl -fsSLk -o \"$f\" '%snode.sh' && echo \"%x  $f\" | sha256sum -c --quiet && bash \"$f\" --join %s; rm -f \"$f\"",
-		base, sum, t.Encode()), nil
+	install := fmt.Sprintf("f=$(mktemp) && curl -fsSLk -o \"$f\" '%snode.sh' && echo \"%x  $f\" | sha256sum -c --quiet && bash \"$f\" --join %s; rm -f \"$f\"",
+		base, sum, t.Encode())
+	// the token is used once, so it may stay in the container's settings after the join
+	docker := fmt.Sprintf("docker run -d --name dns-ui --network host --cap-add NET_ADMIN --restart unless-stopped -v dns-ui:/etc/dns-ui -e DNS_UI_JOIN='%s' %s:%s",
+		t.Encode(), dockerRepo, versionString())
+	return install, docker, nil
 }
 
 func (w *webServer) getNode(rw http.ResponseWriter, r *http.Request) {
@@ -203,12 +212,12 @@ func (w *webServer) saveNode(rw http.ResponseWriter, r *http.Request) {
 	}
 	out := w.nodeView(n, groups, w.traffic24h())
 	if isNew {
-		cmd, err := w.joinToken(r, n)
+		cmd, dcmd, err := w.joinToken(r, n)
 		if err != nil {
 			writeErr(rw, 500, err.Error())
 			return
 		}
-		out.Install = cmd
+		out.Install, out.InstallDocker = cmd, dcmd
 		out.JoinExpires = n.JoinExpires
 		w.audit(r, "node", "Node added", n.Name+" ("+layers(n)+")", "saved")
 	} else {
@@ -311,6 +320,9 @@ func (w *webServer) updateNodeNow(rw http.ResponseWriter, r *http.Request) {
 	case live.Version == versionString():
 		writeErr(rw, 409, n.Name+" runs "+versionString()+" already")
 		return
+	case live.Docker:
+		writeErr(rw, 409, n.Name+" runs in Docker: pull the new image on it and recreate the container (docker compose pull && docker compose up -d)")
+		return
 	case !w.p.nodes.updateSlot(true):
 		writeErr(rw, 409, "another node is updating: try again in a minute")
 		return
@@ -326,12 +338,12 @@ func (w *webServer) nodeToken(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 404, "no such node")
 		return
 	}
-	cmd, err := w.joinToken(r, n)
+	cmd, dcmd, err := w.joinToken(r, n)
 	if err != nil {
 		writeErr(rw, 500, err.Error())
 		return
 	}
-	writeJSON(rw, map[string]any{"install": cmd, "expires": n.JoinExpires})
+	writeJSON(rw, map[string]any{"install": cmd, "install_docker": dcmd, "expires": n.JoinExpires})
 }
 
 // nodeJoin is called by a new node with its install token (no session).

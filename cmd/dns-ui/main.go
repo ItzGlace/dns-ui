@@ -101,9 +101,44 @@ func run() error {
 	dir := dataDir()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// SIGHUP restarts: exit 3, and systemd or Docker's restart policy starts it again (the
+	// menu's Restart in a container, where there is no systemctl)
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	fresh := !fileExists(filepath.Join(dir, "dns-ui.db")) && !node.IsJoined(dir)
+	// a container joins its panel on its first start: what node.sh does on a server
+	if tok := os.Getenv("DNS_UI_JOIN"); tok != "" && fresh {
+		st, err := node.Join(dir, tok, 0, false)
+		if err != nil {
+			return fmt.Errorf("joining the panel (DNS_UI_JOIN): %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "Joined the panel as %s (node API on port %d).\n", st.Name, st.Port)
+	}
 	if node.IsJoined(dir) {
 		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		return node.Run(ctx, dir, log)
+		rctx, cancel := context.WithCancel(ctx)
+		restart := false
+		go func() {
+			select {
+			case <-hup:
+				restart = true
+				cancel()
+			case <-rctx.Done():
+			}
+		}()
+		err := node.Run(rctx, dir, log)
+		cancel()
+		if restart {
+			os.Exit(3)
+		}
+		return err
+	}
+	// a container's first start takes its settings from the environment, as install.sh's
+	// questions do on a server
+	if fresh {
+		if err := firstStartEnv(); err != nil {
+			return err
+		}
 	}
 	if err := panel.ApplyStagedRestore(dir); err != nil {
 		return fmt.Errorf("restore: %w", err)
@@ -114,7 +149,8 @@ func run() error {
 	}
 	defer p.Close()
 	if p.DB.AdminCount() == 0 {
-		// first start without the installer: a random login, printed once to the journal
+		// first start without the installer or DNS_UI_USERNAME: a random login, printed once
+		// to the journal (or docker logs)
 		user, pass := store.RandomAlnum(10), store.RandomAlnum(16)
 		p.DB.SetAdmin(user, pass)
 		gen := config.LoadGeneral(p.DB)
@@ -122,13 +158,16 @@ func run() error {
 			gen.Path = "/" + store.RandomAlnum(12) + "/"
 			p.DB.PutJSON(config.KeyGeneral, gen)
 		}
-		fmt.Fprintf(os.Stderr, "First start. Username: %s  Password: %s  Path: %s\n", user, pass, gen.Path)
+		fmt.Fprintf(os.Stderr, "First start. Panel: %s  Username: %s  Password: %s\n", panelURI(p.DB), user, pass)
 	}
 	restart := false
 	rctx, cancel := context.WithCancel(ctx)
 	go func() {
 		select {
 		case <-p.RestartRequested():
+			restart = true
+			cancel()
+		case <-hup:
 			restart = true
 			cancel()
 		case <-rctx.Done():
@@ -139,9 +178,40 @@ func run() error {
 	if restart {
 		p.Close()
 		time.Sleep(300 * time.Millisecond)
-		os.Exit(3) // systemd starts us again
+		os.Exit(3) // systemd (or Docker's restart policy) starts us again
 	}
 	return err
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// firstStartEnv applies the DNS_UI_* settings of a new container: sign-in, panel address and
+// HTTPS. Later starts leave them alone, so a changed password stays changed.
+func firstStartEnv() error {
+	in := settingsIn{user: os.Getenv("DNS_UI_USERNAME"), pass: os.Getenv("DNS_UI_PASSWORD"), path: os.Getenv("DNS_UI_PATH"),
+		domain: os.Getenv("DNS_UI_DOMAIN"), ssl: os.Getenv("DNS_UI_SSL"), email: os.Getenv("DNS_UI_EMAIL")}
+	if v := os.Getenv("DNS_UI_PORT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return errors.New("DNS_UI_PORT is not a number")
+		}
+		in.port = n
+	}
+	if in == (settingsIn{}) {
+		return nil
+	}
+	if (in.user == "") != (in.pass == "") {
+		return errors.New("set DNS_UI_USERNAME and DNS_UI_PASSWORD together")
+	}
+	if in.ssl == "" && in.domain != "" {
+		in.ssl = "http" // a domain or IP for the panel means Let's Encrypt
+	}
+	in.first = true
+	if err := applySettings(in); err != nil {
+		return fmt.Errorf("first start settings: %w", err)
+	}
+	fmt.Fprintln(os.Stderr, "First start: the DNS_UI_* settings are applied.")
+	return nil
 }
 
 func openDB() (*store.DB, error) {
@@ -153,6 +223,14 @@ func openDB() (*store.DB, error) {
 		return nil, err
 	}
 	return store.Open(filepath.Join(dir, "dns-ui.db"))
+}
+
+// settingsIn is what `dns-ui setting` (install.sh) and the DNS_UI_* first start variables set.
+type settingsIn struct {
+	user, pass, path, domain, ssl, email string
+	port                                 int
+	reset2fa, show                       bool
+	first                                bool // the first start: applied before DNS-UI runs, so quiet
 }
 
 func setting(args []string) error {
@@ -167,9 +245,17 @@ func setting(args []string) error {
 	email := fs.String("email", "", "email for Let's Encrypt (optional)")
 	show := fs.Bool("show", false, "print the current settings")
 	fs.Parse(args)
-	if *pass == "" {
-		*pass = os.Getenv("DNS_UI_PASSWORD")
+	in := settingsIn{user: *user, pass: *pass, port: *port, path: *path, domain: *domain, ssl: *sslMethod, email: *email, reset2fa: *reset2fa, show: *show}
+	// install.sh passes the password in the environment, which ps does not show. A container
+	// keeps its first start DNS_UI_PASSWORD for good, so there it would undo later changes.
+	if in.pass == "" && !version.Docker() {
+		in.pass = os.Getenv("DNS_UI_PASSWORD")
 	}
+	return applySettings(in)
+}
+
+func applySettings(in settingsIn) error {
+	user, pass, port, path, domain, sslMethod, email, reset2fa, show := &in.user, &in.pass, &in.port, &in.path, &in.domain, &in.ssl, &in.email, &in.reset2fa, &in.show
 	db, err := openDB()
 	if err != nil {
 		return err
@@ -191,7 +277,9 @@ func setting(args []string) error {
 		if err := db.SetAdmin(u, pw); err != nil {
 			return err
 		}
-		fmt.Println("Sign-in changed.")
+		if !in.first {
+			fmt.Println("Sign-in changed.")
+		}
 	}
 	gen := config.LoadGeneral(db)
 	if *port != 0 {
@@ -224,7 +312,13 @@ func setting(args []string) error {
 		if err := db.PutJSON(config.KeyGeneral, gen); err != nil {
 			return err
 		}
-		fmt.Println("Panel address changed. Restart to apply: systemctl restart dns-ui")
+		switch {
+		case in.first:
+		case version.Docker():
+			fmt.Println("Panel address changed. Restart the container to apply: docker restart dns-ui")
+		default:
+			fmt.Println("Panel address changed. Restart to apply: systemctl restart dns-ui")
+		}
 	}
 	if *sslMethod != "" || *email != "" {
 		ssl := config.LoadSSL(db)
@@ -244,7 +338,9 @@ func setting(args []string) error {
 		if err := db.PutJSON(config.KeySSL, ssl); err != nil {
 			return err
 		}
-		fmt.Println("SSL changed.")
+		if !in.first {
+			fmt.Println("SSL changed.")
+		}
 	}
 	if *reset2fa {
 		a, err := db.FirstAdmin()
@@ -392,19 +488,52 @@ func quietRun(name string, args ...string) error {
 type menuItem struct {
 	key, text string
 	panel     bool // only on a panel, not on a node
+	systemd   bool // not in Docker, where docker stop, docker logs and docker rm do these
 }
 
 var menuItems = []menuItem{
-	{"1", "Show the panel address and username", true},
-	{"2", "Change the username and password", true},
-	{"3", "Change the panel port", true},
-	{"4", "Change the panel path", true},
-	{"5", "Turn two-factor sign-in off", true},
-	{"6", "Restart", false},
-	{"7", "Stop", false},
-	{"8", "Show the log", false},
-	{"9", "Uninstall", false},
-	{"0", "Exit", false},
+	{"1", "Show the panel address and username", true, false},
+	{"2", "Change the username and password", true, false},
+	{"3", "Change the panel port", true, false},
+	{"4", "Change the panel path", true, false},
+	{"5", "Turn two-factor sign-in off", true, false},
+	{"6", "Restart", false, false},
+	{"7", "Stop", false, true},
+	{"8", "Show the log", false, true},
+	{"9", "Uninstall", false, true},
+	{"0", "Exit", false, false},
+}
+
+// restartService restarts DNS-UI: systemctl on a server, a SIGHUP to the running process in a
+// container (it exits 3 and Docker's restart policy starts it again).
+func restartService() error {
+	if !version.Docker() {
+		return quietRun("systemctl", "restart", "dns-ui")
+	}
+	pid := runPID()
+	if pid == 0 {
+		return errors.New("DNS-UI is not running in this container")
+	}
+	return syscall.Kill(pid, syscall.SIGHUP)
+}
+
+// runPID finds the `dns-ui run` process (PID 1 in the image).
+func runPID() int {
+	ents, _ := os.ReadDir("/proc")
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil {
+			continue
+		}
+		if a := strings.Split(string(b), "\x00"); len(a) >= 2 && filepath.Base(a[0]) == "dns-ui" && a[1] == "run" {
+			return pid
+		}
+	}
+	return 0
 }
 
 func menu() {
@@ -419,22 +548,29 @@ func menu() {
 		if isNode {
 			role = "node"
 		}
-		out, _ := exec.Command("systemctl", "is-active", "dns-ui").Output()
-		state := strings.TrimSpace(string(out))
-		if state == "" {
-			state = "unknown"
+		state := "Docker"
+		if !version.Docker() {
+			out, _ := exec.Command("systemctl", "is-active", "dns-ui").Output()
+			state = strings.TrimSpace(string(out))
+			if state == "" {
+				state = "unknown"
+			}
 		}
 		fmt.Println()
 		msg("DNS-UI %s (%s, %s)", version.Version, role, state)
 		valid := map[string]bool{}
 		for _, it := range menuItems {
-			if it.panel && isNode {
+			if (it.panel && isNode) || (it.systemd && version.Docker()) {
 				continue
 			}
 			valid[it.key] = true
 			fmt.Printf("   %s) %s\n", it.key, it.text)
 		}
 		fmt.Println()
+		if version.Docker() {
+			fmt.Println("   For the rest use docker stop, docker logs and docker rm on the server.")
+			fmt.Println()
+		}
 		c := p.ask("Enter a number (default=0): ")
 		if c == "" {
 			c = "0"
@@ -461,7 +597,7 @@ func menu() {
 			err = resetTwoFactor(p)
 		case "6":
 			msg("Restarting DNS-UI...")
-			err = quietRun("systemctl", "restart", "dns-ui")
+			err = restartService()
 		case "7":
 			if p.yesNo("Stop DNS-UI? It stops answering DNS until a restart.", true) {
 				msg("Stopping DNS-UI...")
@@ -559,9 +695,10 @@ func saveGeneral(change func(*config.General)) error {
 		return err
 	}
 	msg("Restarting DNS-UI...")
-	if err := quietRun("systemctl", "restart", "dns-ui"); err != nil {
+	if err := restartService(); err != nil {
 		return err
 	}
+	time.Sleep(time.Second) // let it open the new address
 	return showAddress()
 }
 

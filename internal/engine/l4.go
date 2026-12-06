@@ -38,6 +38,7 @@ type mapping struct {
 
 type nftL4 struct {
 	log     *slog.Logger
+	fwdWarn bool // warned that IP forwarding is off
 	mu      sync.Mutex
 	active  bool
 	groups  map[int64]bool
@@ -153,7 +154,16 @@ func (l *nftL4) apply(cfg Config, allowed func(client netip.Addr, gid int64) boo
 	if _, err := exec.LookPath("nft"); err != nil {
 		return fmt.Errorf("the nft command is missing (apt install nftables)")
 	}
+	// a container cannot change this (its /proc/sys is read-only): the host must have it on
 	os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0o644)
+	if b, _ := os.ReadFile("/proc/sys/net/ipv4/ip_forward"); strings.TrimSpace(string(b)) != "1" {
+		if !l.fwdWarn {
+			l.fwdWarn = true
+			l.log.Warn("IP forwarding is off, so Layer 4 cannot forward: turn on net.ipv4.ip_forward on the server (sysctl -w net.ipv4.ip_forward=1)", "comp", "l4")
+		}
+	} else {
+		l.fwdWarn = false
+	}
 	ensurePool(cfg, l.log)
 	// keep the live mappings of groups that still exist
 	var keep strings.Builder
