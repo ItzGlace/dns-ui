@@ -2,7 +2,7 @@
 # DNS-UI installer and updater, pacman style. It takes no options: run it as root and answer
 # the questions.
 #
-#   bash <(curl -Ls https://raw.githubusercontent.com/Sir-MmD/dns-ui/main/install.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/Sir-MmD/dns-ui/main/install.sh)
 #
 # It installs a GitHub release, or a binary file you name (for example one from build.sh).
 # When DNS-UI is already installed it updates it and keeps all its data.

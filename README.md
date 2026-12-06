@@ -50,7 +50,7 @@ Gemini and Spotify.
 Run as root on the panel server:
 
 ```sh
-bash <(curl -Ls https://raw.githubusercontent.com/Sir-MmD/dns-ui/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/Sir-MmD/dns-ui/main/install.sh)
 ```
 
 The installer asks for a version and the sign-in details, then prints the panel
