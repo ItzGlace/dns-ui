@@ -1,0 +1,161 @@
+<p align="center">
+  <img src="web/static/logo.svg" alt="" width="88">
+</p>
+
+<h1 align="center">DNS-UI</h1>
+
+<p align="center">Smart DNS server and web panel for reaching services that block your country.</p>
+
+<p align="center">
+  <img src="docs/screenshots/overview.png" alt="DNS-UI overview page" width="900">
+</p>
+
+DNS-UI answers the domains you pick with the address of one of your servers
+abroad, which relays the connection. Everything else resolves normally. It is
+made for services and games that block users by country, like Docker Hub,
+Gemini and Spotify.
+
+## Features
+
+- DNS over UDP, TCP, TLS and HTTPS
+- Domains, wildcards, regex and geosite categories
+- Layer 7 (SNI) and Layer 4 (port) forwarding
+- Remote nodes over mutual TLS, added with one command
+- Client whitelist with data limits, speed caps and expiry dates
+- Live stats and searchable logs
+- Let's Encrypt, two-factor sign-in, Telegram alerts and backups
+- One-click updates and a full REST API
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/dns.png" alt="DNS groups"></td>
+    <td><img src="docs/screenshots/nodes.png" alt="Nodes"></td>
+    <td><img src="docs/screenshots/clients.png" alt="Clients"></td>
+  </tr>
+  <tr>
+    <td align="center">DNS groups</td>
+    <td align="center">Nodes</td>
+    <td align="center">Clients</td>
+  </tr>
+</table>
+
+## Requirements
+
+- Linux (amd64 or arm64) with systemd
+- Root access
+- nftables (the installer adds it if missing)
+
+## Install
+
+Run as root on the panel server:
+
+```sh
+bash <(curl -Ls https://raw.githubusercontent.com/Sir-MmD/dns-ui/main/install.sh)
+```
+
+The installer asks for a version and the sign-in details, then prints the panel
+address and password. Save the password; it can be changed later but not shown
+again. Run the same command to update, your data is kept.
+
+## Adding a node
+
+In the panel, open **Nodes > Add node** and run the command it shows as root on
+the new server. The command is valid for 30 minutes. The panel server itself can
+forward too, as "This server".
+
+## How it works
+
+Clients use DNS-UI as their DNS server. Names in your DNS groups are answered
+with a node's address, and the node relays the traffic. Other names resolve
+normally.
+
+### Layer 7
+
+For TLS and HTTP (ports 443 and 80). The node reads the host name from the
+connection and connects to the real site. It never decrypts the traffic.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant D as DNS-UI
+    participant N as Node (198.51.100.10)
+    participant S as open.spotify.com
+    C->>D: DNS query for open.spotify.com
+    D-->>C: 198.51.100.10, the node
+    C->>N: TLS to port 443, open.spotify.com in the hello
+    Note over N,S: reads the name, checks the client<br/>may use this group, looks it up
+    N->>S: opens open.spotify.com:443
+    Note over C,S: the connection is relayed both ways, still encrypted
+```
+
+### Layer 4
+
+For any other TCP or UDP port, such as game traffic. Each group gets a pool IP
+on the node. On a lookup, the node maps that client to the real address, then
+DNS-UI answers with the pool IP and nftables forwards the group's ports.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant D as DNS-UI
+    participant N as Node (pool IP 203.0.113.13)
+    participant G as match.igamecj.com
+    C->>D: DNS query for match.igamecj.com
+    D->>N: map this client to match.igamecj.com
+    Note over N,G: looks the name up and adds<br/>client → real IP to nftables
+    D-->>C: 203.0.113.13, the pool IP
+    C->>N: UDP to 203.0.113.13:17500, a port of the group
+    N->>G: forwarded by nftables
+    Note over C,G: replies come back the same way, through the node
+```
+
+## Ports
+
+| Port | On | Used for |
+|---|---|---|
+| 53 UDP/TCP | panel | DNS |
+| 853 TCP | panel | DNS over TLS (optional) |
+| panel port | panel | Web panel, API, DNS over HTTPS (optional) |
+| 80, 443 TCP | panel, nodes | Layer 7 forwarding, Let's Encrypt |
+| 2097 TCP | nodes | Panel connection |
+| group ports | pool IPs | Layer 4 forwarding |
+
+## Managing the server
+
+Run `dns-ui` as root for the server menu: show the panel address, change the
+sign-in, port or path, turn off two-factor, restart, stop, view the log or
+uninstall. Data lives in `/etc/dns-ui` and the service is `dns-ui`.
+
+Updates for the panel and all nodes are in **Settings > Update**.
+
+## API
+
+Create a token in **Settings > API** and send it as a bearer token:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" https://panel.example.com:2053/secret/api/v1/groups
+```
+
+The **API** page in the panel documents every call.
+
+## Building from source
+
+Needs Go 1.27.4+, Node.js with npm, and curl.
+
+```sh
+git clone https://github.com/Sir-MmD/dns-ui.git
+cd dns-ui
+./build.sh
+```
+
+The binaries are written to `dist/`. To install one, give its path to the
+installer.
+
+## License
+
+[PolyForm Perimeter License 1.0.1](LICENSE). Free to use and change, for
+personal or commercial purposes, including running a paid DNS service. Selling
+DNS-UI or a changed version of it is not allowed. Bundled geo files, flags and
+libraries keep their own licenses.
