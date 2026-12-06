@@ -49,6 +49,7 @@ type remoteNode struct {
 	maps     int
 	spark    sparkline
 	wasDown  bool
+	renewTry time.Time // last certificate renewal attempt
 }
 
 type sparkline struct {
@@ -115,7 +116,8 @@ func (m *nodeManager) sync(nodes []*store.Node) {
 		r.name = n.Name
 		if r.client == nil || r.host != n.Addr || r.port != n.APIPort {
 			r.host, r.port = n.Addr, n.APIPort
-			r.client = node.NewClient(n.ID, n.Addr, n.APIPort, m.p.CA)
+			id := n.ID
+			r.client = node.NewClient(n.ID, n.Addr, n.APIPort, m.p.CA, func(serial string) bool { return m.p.nodeCertOK(id, serial) })
 			r.pushed = 0
 		}
 		r.mu.Unlock()
@@ -260,6 +262,7 @@ func (m *nodeManager) tick(ctx context.Context, r *remoteNode) {
 		m.p.notify("node_down", "Node "+name+" is back online")
 	}
 	m.p.ingestStats(r.id, poll.Stats)
+	m.renewCert(cctx, r, c)
 	for _, e := range poll.Events {
 		if a, err := netip.ParseAddr(e.Client); err == nil {
 			e.CC = m.p.Country(a)
@@ -282,7 +285,7 @@ func isConnErr(err error) bool {
 		return true
 	}
 	s := err.Error()
-	for _, k := range []string{"connection refused", "no route", "i/o timeout", "tls:", "x509", "EOF", "connection reset", "dial tcp"} {
+	for _, k := range []string{"connection refused", "no route", "i/o timeout", "tls:", "x509", "EOF", "connection reset", "dial tcp", "certificate"} {
 		if strings.Contains(s, k) {
 			return true
 		}
@@ -361,7 +364,7 @@ func (m *nodeManager) restart(ctx context.Context, id int64) error {
 	return c.Restart(ctx)
 }
 
-func (m *nodeManager) update(ctx context.Context, id int64, url string) error {
+func (m *nodeManager) update(ctx context.Context, id int64, url, sum string) error {
 	r := m.get(id)
 	if r == nil {
 		return errors.New("node is not connected")
@@ -369,7 +372,7 @@ func (m *nodeManager) update(ctx context.Context, id int64, url string) error {
 	r.mu.Lock()
 	c := r.client
 	r.mu.Unlock()
-	return c.Update(ctx, url)
+	return c.Update(ctx, url, sum)
 }
 
 // ingestStats stores a node's counters: traffic rollups and client usage.

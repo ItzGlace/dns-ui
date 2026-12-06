@@ -134,6 +134,9 @@ func (p *Panel) applyUpdate(ctx context.Context, step func(string)) error {
 	if url == "" {
 		return fmt.Errorf("the release has no %s", want)
 	}
+	if sumURL == "" {
+		return errors.New("the release has no sha256sums.txt, so the download cannot be checked")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -208,7 +211,28 @@ func downloadBytes(ctx context.Context, url string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("%s: %s", url, resp.Status)
+	}
 	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+}
+
+// binarySum is the SHA-256 of this version's binary for a CPU type: this program's own, or the
+// one in the release's sha256sums.txt (fetched with the certificate checked).
+func binarySum(ctx context.Context, arch string) (string, error) {
+	if arch == runtime.GOARCH {
+		return exeSum()
+	}
+	sums, err := downloadBytes(ctx, "https://github.com/Sir-MmD/dns-ui/releases/download/"+version.Version+"/sha256sums.txt")
+	if err != nil {
+		return "", err
+	}
+	for _, l := range strings.Split(string(sums), "\n") {
+		if f := strings.Fields(l); len(f) == 2 && strings.TrimPrefix(f[1], "*") == "dns-ui-linux-"+arch && len(f[0]) == 64 {
+			return f[0], nil
+		}
+	}
+	return "", fmt.Errorf("release %s has no checksum for dns-ui-linux-%s", version.Version, arch)
 }
 
 // updateNodes tells every node to fetch the panel's binary (same version) after a panel update.
@@ -228,7 +252,12 @@ func (p *Panel) updateNodes(ctx context.Context, base string) {
 			arch = runtime.GOARCH
 		}
 		url := base + "dl/dns-ui-linux-" + arch
-		if err := p.nodes.update(ctx, n.ID, url); err != nil {
+		sum, err := binarySum(ctx, arch)
+		if err != nil {
+			p.Log.Warn("node update skipped", "comp", "node:"+n.Name, "err", err)
+			continue
+		}
+		if err := p.nodes.update(ctx, n.ID, url, sum); err != nil {
 			p.Log.Warn("node update failed", "comp", "node:"+n.Name, "err", err)
 			continue
 		}

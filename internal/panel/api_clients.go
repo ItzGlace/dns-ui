@@ -49,6 +49,15 @@ func (w *webServer) listClients(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, out)
 }
 
+func (w *webServer) getClient(rw http.ResponseWriter, r *http.Request) {
+	c, err := w.p.DB.Client(pathID(r))
+	if err != nil {
+		writeErr(rw, 404, "no such client")
+		return
+	}
+	writeJSON(rw, w.clientView(c))
+}
+
 func (w *webServer) saveClient(rw http.ResponseWriter, r *http.Request) {
 	var in store.Client
 	if err := readJSON(r, &in); err != nil {

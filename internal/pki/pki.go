@@ -18,17 +18,20 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 const PanelName = "dns-ui-panel"
 
-// CA is the panel's certificate authority plus the panel's client certificate.
+// CA is the panel's certificate authority, which also issues the panel's client certificate.
 type CA struct {
-	Cert   *x509.Certificate
-	Key    *ecdsa.PrivateKey
-	PEM    []byte
-	Client tls.Certificate
+	Cert *x509.Certificate
+	Key  *ecdsa.PrivateKey
+	PEM  []byte
+
+	mu     sync.Mutex
+	client *tls.Certificate
 }
 
 func writePEM(path, typ string, der []byte, mode os.FileMode) error {
@@ -40,8 +43,7 @@ func serial() *big.Int {
 	return n
 }
 
-// LoadOrCreateCA reads dir/ca.crt and ca.key, creating them on first use, and issues the panel
-// client certificate.
+// LoadOrCreateCA reads dir/ca.crt and ca.key, creating them on first use.
 func LoadOrCreateCA(dir string) (*CA, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -94,9 +96,21 @@ func LoadOrCreateCA(dir string) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	ca := &CA{Cert: cert, Key: key, PEM: crtPEM}
-	// a fresh client certificate on every start, valid for a year
-	ck, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return &CA{Cert: cert, Key: key, PEM: crtPEM}, nil
+}
+
+// ClientCertificate is the certificate the panel shows its nodes. It is valid for a year and
+// replaced a month before it ends, so a panel that runs for years never shows an expired one.
+func (c *CA) ClientCertificate() (*tls.Certificate, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client != nil && time.Until(c.client.Leaf.NotAfter) > 30*24*time.Hour {
+		return c.client, nil
+	}
+	ck, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
 	tpl := &x509.Certificate{
 		SerialNumber: serial(),
 		Subject:      pkix.Name{CommonName: PanelName},
@@ -105,12 +119,35 @@ func LoadOrCreateCA(dir string) (*CA, error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, cert, &ck.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, tpl, c.Cert, &ck.PublicKey, c.Key)
 	if err != nil {
 		return nil, err
 	}
-	ca.Client = tls.Certificate{Certificate: [][]byte{der}, PrivateKey: ck}
-	return ca, nil
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	c.client = &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: ck, Leaf: leaf}
+	return c.client, nil
+}
+
+// VerifyNodeCert checks that leaf is a server certificate this CA issued for node id. With
+// allowExpired one past its end date passes too: the panel still lets such a node in, to renew
+// it (its serial must then be the one the panel issued last).
+func VerifyNodeCert(pool *x509.CertPool, leaf *x509.Certificate, id int64, allowExpired bool) error {
+	opts := x509.VerifyOptions{Roots: pool, DNSName: NodeName(id), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	_, err := leaf.Verify(opts)
+	if err == nil || !allowExpired || !time.Now().After(leaf.NotAfter) {
+		return err
+	}
+	// check the chain at a time the certificate was valid: its last minute, or its first one
+	for _, at := range []time.Time{leaf.NotAfter.Add(-time.Minute), leaf.NotBefore.Add(time.Minute)} {
+		opts.CurrentTime = at
+		if _, err2 := leaf.Verify(opts); err2 == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // Fingerprint is the SHA-256 of the CA certificate, carried in join tokens.
@@ -139,7 +176,8 @@ func (c *CA) Pool() *x509.CertPool {
 // NodeName is the certificate name of a node.
 func NodeName(id int64) string { return "node-" + big.NewInt(id).String() }
 
-// SignNode signs a node's certificate request for 2 years. addrs go into the certificate too.
+// SignNode signs a node's certificate request for 2 years (at joining, and to renew it before
+// it ends). addrs go into the certificate too.
 func (c *CA) SignNode(csrPEM []byte, id int64, addrs []string) ([]byte, time.Time, string, error) {
 	b, _ := pem.Decode(csrPEM)
 	if b == nil {

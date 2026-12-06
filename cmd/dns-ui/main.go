@@ -23,6 +23,7 @@ import (
 	"github.com/Sir-MmD/dns-ui/internal/panel"
 	"github.com/Sir-MmD/dns-ui/internal/store"
 	"github.com/Sir-MmD/dns-ui/internal/version"
+	"golang.org/x/sys/unix"
 )
 
 func dataDir() string {
@@ -32,19 +33,10 @@ func dataDir() string {
 	return "/etc/dns-ui"
 }
 
+// usage is all a person needs: the menu. The other commands (run, version, uri, setting,
+// node join) are for systemd and the installers.
 func usage() {
-	fmt.Println(`DNS-UI ` + version.Version + `
-
-Usage:
-  dns-ui                     menu
-  dns-ui run                 start the panel (or the node, once joined)
-  dns-ui version
-  dns-ui uri                 print the panel address
-  dns-ui setting [flags]     change sign-in and panel address
-      --username NAME --password PASS --port N --path /secret/ --reset-2fa --show
-  dns-ui node join TOKEN [--port N]
-
-The data folder is /etc/dns-ui (DNS_UI_DIR changes it).`)
+	fmt.Println("DNS-UI " + version.Version + "\n\nRun dns-ui as root to open the menu.")
 }
 
 func main() {
@@ -68,13 +60,22 @@ func main() {
 	case "setting", "settings":
 		err = setting(args[1:])
 	case "node":
-		if len(args) >= 3 && args[1] == "join" {
+		if len(args) >= 2 && args[1] == "join" {
+			// the token comes in DNS_UI_JOIN (node.sh), or as the next argument
+			token, rest := os.Getenv("DNS_UI_JOIN"), args[2:]
+			if token == "" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+				token, rest = rest[0], rest[1:]
+			}
 			fs := flag.NewFlagSet("join", flag.ExitOnError)
 			port := fs.Int("port", 0, "node API port")
 			insecure := fs.Bool("insecure", false, "skip the CA fingerprint check")
-			fs.Parse(args[3:])
+			fs.Parse(rest)
+			if token == "" {
+				usage()
+				os.Exit(2)
+			}
 			var st *node.State
-			st, err = node.Join(dataDir(), args[2], *port, *insecure)
+			st, err = node.Join(dataDir(), token, *port, *insecure)
 			if err == nil {
 				fmt.Printf("Joined the panel as %s (node API on port %d).\n", st.Name, st.Port)
 			}
@@ -156,12 +157,15 @@ func openDB() (*store.DB, error) {
 func setting(args []string) error {
 	fs := flag.NewFlagSet("setting", flag.ExitOnError)
 	user := fs.String("username", "", "admin username")
-	pass := fs.String("password", "", "admin password")
+	pass := fs.String("password", "", "admin password (or DNS_UI_PASSWORD, which ps does not show)")
 	port := fs.Int("port", 0, "panel port")
 	path := fs.String("path", "", "panel path, like /secret/")
 	reset2fa := fs.Bool("reset-2fa", false, "turn two-factor sign-in off")
 	show := fs.Bool("show", false, "print the current settings")
 	fs.Parse(args)
+	if *pass == "" {
+		*pass = os.Getenv("DNS_UI_PASSWORD")
+	}
 	db, err := openDB()
 	if err != nil {
 		return err
@@ -199,6 +203,9 @@ func setting(args []string) error {
 		}
 		if !strings.HasSuffix(p, "/") {
 			p += "/"
+		}
+		if !config.ValidPath(p) {
+			return errors.New("the path may only have letters, digits and . _ ~ - /")
 		}
 		gen.Path = p
 	}
@@ -252,7 +259,198 @@ func printURI() error {
 	return nil
 }
 
-// ---- menu ----
+// ---- menu (pacman style, like build.sh and install.sh) ----
+
+var color = os.Getenv("NO_COLOR") == "" && isTerminal(os.Stdout)
+
+func isTerminal(f *os.File) bool {
+	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	return err == nil
+}
+
+func paint(code, s string) string {
+	if !color {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+func msg(format string, a ...any) {
+	fmt.Printf("%s %s\n", paint("1;34", "::"), paint("1", fmt.Sprintf(format, a...)))
+}
+
+func errorf(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "%s %s\n", paint("1;31", "error:"), fmt.Sprintf(format, a...))
+}
+
+func label(name, value string) {
+	fmt.Printf("%s %s\n", paint("1", fmt.Sprintf("%-10s", name)), value)
+}
+
+type prompter struct{ r *bufio.Reader }
+
+// ask reads one answer; it is "" at the end of input, which every question takes as its default.
+func (p prompter) ask(q string) string {
+	fmt.Print(q)
+	s, _ := p.r.ReadString('\n')
+	return strings.TrimSpace(s)
+}
+
+// secret reads an answer without showing it when stdin is a terminal.
+func (p prompter) secret(q string) string {
+	fmt.Print(q)
+	fd := int(os.Stdin.Fd())
+	if old, err := unix.IoctlGetTermios(fd, unix.TCGETS); err == nil {
+		hidden := *old
+		hidden.Lflag &^= unix.ECHO
+		unix.IoctlSetTermios(fd, unix.TCSETS, &hidden)
+		// Ctrl-C must not leave the terminal without echo
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-sig:
+				unix.IoctlSetTermios(fd, unix.TCSETS, old)
+				fmt.Println()
+				os.Exit(130)
+			case <-done:
+			}
+		}()
+		defer func() {
+			close(done)
+			signal.Stop(sig)
+			unix.IoctlSetTermios(fd, unix.TCSETS, old)
+		}()
+	}
+	s, _ := p.r.ReadString('\n')
+	fmt.Println()
+	return strings.TrimRight(s, "\r\n")
+}
+
+// yesNo asks a [Y/n] question, or [y/N] when def is false.
+func (p prompter) yesNo(q string, def bool) bool {
+	hint := "[Y/n]"
+	if !def {
+		hint = "[y/N]"
+	}
+	switch strings.ToLower(p.ask(paint("1;34", "::") + " " + paint("1", q+" "+hint) + " ")) {
+	case "":
+		return def
+	case "y", "yes":
+		return true
+	}
+	return false
+}
+
+// quietRun runs a command quietly and returns its output as the error when it fails.
+func quietRun(name string, args ...string) error {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		if s := strings.TrimSpace(string(out)); s != "" {
+			return errors.New(s)
+		}
+		return err
+	}
+	return nil
+}
+
+type menuItem struct {
+	key, text string
+	panel     bool // only on a panel, not on a node
+}
+
+var menuItems = []menuItem{
+	{"1", "Show the panel address and username", true},
+	{"2", "Change the username and password", true},
+	{"3", "Change the panel port", true},
+	{"4", "Change the panel path", true},
+	{"5", "Turn two-factor sign-in off", true},
+	{"6", "Restart", false},
+	{"7", "Stop", false},
+	{"8", "Show the log", false},
+	{"9", "Uninstall", false},
+	{"0", "Exit", false},
+}
+
+func menu() {
+	if os.Geteuid() != 0 && os.Getenv("DNS_UI_DIR") == "" {
+		errorf("run dns-ui as root")
+		os.Exit(1)
+	}
+	p := prompter{bufio.NewReader(os.Stdin)}
+	for {
+		isNode := node.IsJoined(dataDir())
+		role := "panel"
+		if isNode {
+			role = "node"
+		}
+		out, _ := exec.Command("systemctl", "is-active", "dns-ui").Output()
+		state := strings.TrimSpace(string(out))
+		if state == "" {
+			state = "unknown"
+		}
+		fmt.Println()
+		msg("DNS-UI %s (%s, %s)", version.Version, role, state)
+		valid := map[string]bool{}
+		for _, it := range menuItems {
+			if it.panel && isNode {
+				continue
+			}
+			valid[it.key] = true
+			fmt.Printf("   %s) %s\n", it.key, it.text)
+		}
+		fmt.Println()
+		c := p.ask("Enter a number (default=0): ")
+		if c == "" {
+			c = "0"
+		}
+		if !valid[c] {
+			errorf("invalid value: %s", c)
+			continue
+		}
+		if c == "0" {
+			return
+		}
+		fmt.Println()
+		var err error
+		switch c {
+		case "1":
+			err = showAddress()
+		case "2":
+			err = changeSignIn(p)
+		case "3":
+			err = changePort(p)
+		case "4":
+			err = changePath(p)
+		case "5":
+			err = resetTwoFactor(p)
+		case "6":
+			msg("Restarting DNS-UI...")
+			err = quietRun("systemctl", "restart", "dns-ui")
+		case "7":
+			if p.yesNo("Stop DNS-UI? It stops answering DNS until a restart.", true) {
+				msg("Stopping DNS-UI...")
+				err = quietRun("systemctl", "stop", "dns-ui")
+			}
+		case "8":
+			sh("journalctl", "-u", "dns-ui", "-n", "100", "--no-pager")
+		case "9":
+			dir := dataDir()
+			if !looksLikeData(dir) {
+				errorf("%s does not look like DNS-UI's data folder, so it is not removed", dir)
+				break
+			}
+			if p.yesNo("Remove DNS-UI and all its data in "+dir+"?", false) {
+				uninstall(dir)
+				return
+			}
+		}
+		if err != nil {
+			errorf("%v", err)
+		}
+	}
+}
 
 func sh(name string, args ...string) {
 	c := exec.Command(name, args...)
@@ -260,98 +458,176 @@ func sh(name string, args ...string) {
 	c.Run()
 }
 
-func ask(r *bufio.Reader, q string) string {
-	fmt.Print(q)
-	s, _ := r.ReadString('\n')
-	return strings.TrimSpace(s)
+func showAddress() error {
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	label("Panel:", panelURI(db))
+	if a, err := db.FirstAdmin(); err == nil {
+		label("Username:", a.Username)
+	}
+	label("Password:", "stored hashed, change it with 2")
+	return nil
 }
 
-func menu() {
-	in := bufio.NewReader(os.Stdin)
+func changeSignIn(p prompter) error {
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	cur := ""
+	if a, err := db.FirstAdmin(); err == nil {
+		cur = a.Username
+	}
+	db.Close()
+	q := "Enter a username: "
+	if cur != "" {
+		q = "Enter a new username (default=" + cur + "): "
+	}
+	user := p.ask(q)
+	if user == "" {
+		user = cur
+	}
+	if user == "" || strings.ContainsAny(user, " \t") {
+		return errors.New("the username cannot be empty or have spaces")
+	}
 	for {
-		role := "panel"
-		if node.IsJoined(dataDir()) {
-			role = "node"
+		pass := p.secret("Enter a new password (8 characters or more): ")
+		if pass == "" {
+			fmt.Println("Nothing changed.")
+			return nil
 		}
-		state, _ := exec.Command("systemctl", "is-active", "dns-ui").Output()
-		fmt.Printf("\n  DNS-UI %s  (%s, %s)\n\n", version.Version, role, strings.TrimSpace(string(state)))
-		if role == "panel" {
-			fmt.Println("  1. Show the panel address and username")
-			fmt.Println("  2. Change username and password")
-			fmt.Println("  3. Change the panel port")
-			fmt.Println("  4. Change the panel path")
-			fmt.Println("  5. Turn two-factor sign-in off")
+		if err := store.PasswordOK(pass); err != nil {
+			errorf("%v", err)
+			continue
 		}
-		fmt.Println("  6. Restart")
-		fmt.Println("  7. Stop")
-		fmt.Println("  8. Show the log")
-		fmt.Println("  9. Uninstall")
-		fmt.Println("  0. Exit")
-		c := ask(in, "\n  Choose: ")
-		switch c {
-		case "1":
-			if db, err := openDB(); err == nil {
-				a, _ := db.FirstAdmin()
-				fmt.Println("\n  Address: ", panelURI(db))
-				if a != nil {
-					fmt.Println("  Username:", a.Username)
-				}
-				fmt.Println("  The password is stored hashed; change it with option 2.")
-				db.Close()
-			}
-		case "2":
-			u := ask(in, "  New username (empty keeps it): ")
-			p := ask(in, "  New password: ")
-			if p == "" {
-				fmt.Println("  Nothing changed.")
-				continue
-			}
-			args := []string{"--password", p}
-			if u != "" {
-				args = append(args, "--username", u)
-			}
-			if err := setting(args); err != nil {
-				fmt.Println("  Error:", err)
-			}
-		case "3":
-			p := ask(in, "  New port: ")
-			if err := setting([]string{"--port", p}); err == nil {
-				sh("systemctl", "restart", "dns-ui")
-			} else {
-				fmt.Println("  Error:", err)
-			}
-		case "4":
-			p := ask(in, "  New path (empty for a random one): ")
-			if p == "" {
-				p = "/" + store.RandomAlnum(12) + "/"
-			}
-			if err := setting([]string{"--path", p}); err == nil {
-				sh("systemctl", "restart", "dns-ui")
-			} else {
-				fmt.Println("  Error:", err)
-			}
-		case "5":
-			setting([]string{"--reset-2fa"})
-		case "6":
-			sh("systemctl", "restart", "dns-ui")
-		case "7":
-			sh("systemctl", "stop", "dns-ui")
-		case "8":
-			sh("journalctl", "-u", "dns-ui", "-n", "100", "--no-pager")
-		case "9":
-			if ask(in, "  Type yes to remove DNS-UI and all its data: ") == "yes" {
-				sh("systemctl", "disable", "--now", "dns-ui")
-				os.Remove("/etc/systemd/system/dns-ui.service")
-				sh("systemctl", "daemon-reload")
-				sh("nft", "delete", "table", "ip", "dns-ui")
-				os.RemoveAll(dataDir())
-				exe, _ := os.Executable()
-				os.Remove(exe)
-				fmt.Println("  Removed.")
-				return
-			}
-		case "0", "q", "":
-			return
+		if p.secret("Enter the password again: ") != pass {
+			errorf("the passwords do not match")
+			continue
+		}
+		return setting([]string{"--username", user, "--password", pass})
+	}
+}
+
+// saveGeneral changes the panel settings, then restarts DNS-UI and shows the new address.
+func saveGeneral(change func(*config.General)) error {
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	gen := config.LoadGeneral(db)
+	change(&gen)
+	err = db.PutJSON(config.KeyGeneral, gen)
+	db.Close()
+	if err != nil {
+		return err
+	}
+	msg("Restarting DNS-UI...")
+	if err := quietRun("systemctl", "restart", "dns-ui"); err != nil {
+		return err
+	}
+	return showAddress()
+}
+
+func changePort(p prompter) error {
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	cur := config.LoadGeneral(db).Port
+	db.Close()
+	for {
+		a := p.ask(fmt.Sprintf("Enter the panel port (default=%d): ", cur))
+		n, err := strconv.Atoi(a)
+		if a == "" || n == cur {
+			fmt.Println("Nothing changed.")
+			return nil
+		}
+		if err != nil || n < 1 || n > 65535 {
+			errorf("invalid port: %s", a)
+			continue
+		}
+		ln, err := net.Listen("tcp", ":"+strconv.Itoa(n))
+		if err != nil {
+			errorf("port %d is in use", n)
+			continue
+		}
+		ln.Close()
+		return saveGeneral(func(g *config.General) { g.Port = n })
+	}
+}
+
+func changePath(p prompter) error {
+	for {
+		a := p.ask("Enter the panel path, like /secret/ (default=random): ")
+		if a == "" {
+			a = "/" + store.RandomAlnum(12) + "/"
+		}
+		if !strings.HasPrefix(a, "/") {
+			a = "/" + a
+		}
+		if !strings.HasSuffix(a, "/") {
+			a += "/"
+		}
+		if !config.ValidPath(a) {
+			errorf("use letters, digits and . _ ~ - / only")
+			continue
+		}
+		return saveGeneral(func(g *config.General) { g.Path = a })
+	}
+}
+
+func resetTwoFactor(p prompter) error {
+	if !p.yesNo("Turn two-factor sign-in off?", true) {
+		return nil
+	}
+	return setting([]string{"--reset-2fa"})
+}
+
+// looksLikeData reports whether dir is DNS-UI's data folder, which uninstall deletes whole.
+func looksLikeData(dir string) bool {
+	if filepath.Clean(dir) == "/etc/dns-ui" {
+		return true
+	}
+	for _, f := range []string{"dns-ui.db", "node/node.json"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			return true
 		}
 	}
+	return false
+}
+
+func uninstall(dir string) {
+	msg("Removing DNS-UI...")
+	var failed []string
+	note := func(what string, err error) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			failed = append(failed, what+": "+err.Error())
+		}
+	}
+	fmt.Println("(1/4) Stopping the service...")
+	quietRun("systemctl", "disable", "--now", "dns-ui")
+	fmt.Println("(2/4) Removing the systemd service...")
+	note("service", os.Remove("/etc/systemd/system/dns-ui.service"))
+	quietRun("systemctl", "daemon-reload")
+	fmt.Println("(3/4) Removing the nftables rules...")
+	quietRun("nft", "delete", "table", "ip", "dns-ui")
+	fmt.Println("(4/4) Deleting " + dir + " and the binary...")
+	note(dir, os.RemoveAll(dir))
+	bins := []string{"/usr/local/bin/dns-ui", "/usr/local/bin/dns-ui.new"}
+	if exe, err := os.Executable(); err == nil {
+		bins = append(bins, exe)
+	}
+	for _, b := range bins {
+		note(b, os.Remove(b))
+	}
+	if len(failed) > 0 {
+		for _, f := range failed {
+			errorf("%s", f)
+		}
+		return
+	}
+	fmt.Println("DNS-UI is removed.")
 }

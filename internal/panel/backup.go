@@ -123,11 +123,17 @@ func (p *Panel) Restore(r io.Reader, password string) error {
 		}
 		in = dr
 	}
-	zr, err := zstd.NewReader(in)
+	zr, err := zstd.NewReader(in, zstd.WithDecoderMaxWindow(64<<20))
 	if err != nil {
 		return err
 	}
 	defer zr.Close()
+	// a small archive can unpack to a huge one: stop before the disk is full
+	limit := int64(1) << 62
+	if free, _ := diskFree(p.Dir); free > 0 {
+		limit = int64(free) - 256<<20
+	}
+	var written int64
 	tmp, err := os.MkdirTemp(p.Dir, ".restore-")
 	if err != nil {
 		return err
@@ -156,11 +162,14 @@ func (p *Panel) Restore(r io.Reader, password string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := io.Copy(f, tr); err != nil {
-			f.Close()
+		n, err := io.Copy(f, io.LimitReader(tr, limit-written+1))
+		f.Close()
+		if err != nil {
 			return err
 		}
-		f.Close()
+		if written += n; written > limit {
+			return errors.New("the backup does not fit in the free disk space")
+		}
 		if name == "dns-ui.db" {
 			found = true
 		}

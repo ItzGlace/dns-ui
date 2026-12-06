@@ -39,18 +39,26 @@ func code(secret string, counter uint64) (string, error) {
 
 // Check accepts the code of the current 30 s step and one step either side.
 func Check(secret, c string) bool {
+	_, ok := Step(secret, c)
+	return ok
+}
+
+// Step is Check that also returns the time step the code belongs to. A caller that keeps the
+// last step used can refuse the same code a second time.
+func Step(secret, c string) (uint64, bool) {
 	c = strings.TrimSpace(c)
 	if len(c) != 6 {
-		return false
+		return 0, false
 	}
 	now := uint64(time.Now().Unix() / 30)
 	for _, d := range []int64{0, -1, 1} {
-		want, err := code(secret, uint64(int64(now)+d))
+		step := uint64(int64(now) + d)
+		want, err := code(secret, step)
 		if err == nil && hmac.Equal([]byte(want), []byte(c)) {
-			return true
+			return step, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // URL is the otpauth:// link authenticator apps import.

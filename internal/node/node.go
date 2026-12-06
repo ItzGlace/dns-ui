@@ -5,9 +5,12 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,7 +66,7 @@ func DecodeJoinToken(s string) (JoinToken, error) {
 
 // JoinRequest is sent by a node to the panel.
 type JoinRequest struct {
-	Secret  string   `json:"secret"`
+	Proof   string   `json:"proof"` // RequestProof: the token's secret itself never leaves the node
 	NodeID  int64    `json:"node_id"`
 	CSR     string   `json:"csr"`
 	Addrs   []string `json:"addrs"`
@@ -73,9 +77,35 @@ type JoinRequest struct {
 
 // JoinResponse carries the signed certificate and the CA.
 type JoinResponse struct {
-	Cert string `json:"cert"`
-	CA   string `json:"ca"`
-	Name string `json:"name"`
+	Cert  string `json:"cert"`
+	CA    string `json:"ca"`
+	Name  string `json:"name"`
+	Proof string `json:"proof"` // ResponseProof: only the real panel knows the key
+}
+
+// JoinKey is the key both sides use to prove they hold the token: the SHA-256 of its secret,
+// which is also all the panel stores. Someone in between learns nothing from the proofs, and
+// cannot change the request or the answer without them failing.
+func JoinKey(secret string) []byte {
+	h := sha256.Sum256([]byte(secret))
+	return []byte(hex.EncodeToString(h[:]))
+}
+
+func joinMAC(key []byte, parts ...string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// RequestProof signs everything the node asks for, its certificate request included.
+func (r *JoinRequest) RequestProof(key []byte) string {
+	return joinMAC(key, "dns-ui join request", strconv.FormatInt(r.NodeID, 10), r.CSR,
+		strings.Join(r.Addrs, ","), r.Version, r.Arch, strconv.Itoa(r.Port))
+}
+
+// ResponseProof signs the panel's answer.
+func (r *JoinResponse) ResponseProof(key []byte) string {
+	return joinMAC(key, "dns-ui join response", r.Cert, r.CA, r.Name)
 }
 
 // State is stored in dir/node.json once joined.
@@ -141,10 +171,12 @@ func Join(dir, token string, port int, insecure bool) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	req := JoinRequest{Secret: t.Secret, NodeID: t.NodeID, CSR: string(csrPEM), Addrs: addrStrings(), Version: version.Version, Arch: runtime.GOARCH, Port: port}
+	key := JoinKey(t.Secret)
+	req := JoinRequest{NodeID: t.NodeID, CSR: string(csrPEM), Addrs: addrStrings(), Version: version.Version, Arch: runtime.GOARCH, Port: port}
+	req.Proof = req.RequestProof(key)
 	body, _ := json.Marshal(req)
-	// the panel may still use a self-signed certificate; the CA fingerprint in the token is
-	// what proves we talk to the right panel
+	// the panel may use plain HTTP or a self-signed certificate: the proofs, made with a key
+	// from the token, are what show both sides they talk to each other
 	hc := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 	resp, err := hc.Post(strings.TrimSuffix(t.Panel, "/")+"/api/v1/node/join", "application/json", bytes.NewReader(body))
 	if err != nil {
@@ -165,6 +197,9 @@ func Join(dir, token string, port int, insecure bool) (*State, error) {
 	var jr JoinResponse
 	if err := json.Unmarshal(rb, &jr); err != nil {
 		return nil, err
+	}
+	if !hmac.Equal([]byte(jr.Proof), []byte(jr.ResponseProof(key))) {
+		return nil, errors.New("the answer did not come from the panel that made this token")
 	}
 	fp, err := pki.FingerprintPEM([]byte(jr.CA))
 	if err != nil || (fp != t.CA && !insecure) {
@@ -189,6 +224,8 @@ type Server struct {
 	dir     string
 	state   State
 	log     *slog.Logger
+	cert    atomic.Pointer[tls.Certificate] // served to the panel; swapped when renewed
+	caPool  *x509.CertPool
 	eng     *engine.Engine
 	geo     *geo.Store
 	geoBusy atomic.Bool
@@ -231,21 +268,23 @@ func Run(ctx context.Context, dir string, log *slog.Logger) error {
 		go geoLoop(ctx, gs, log)
 	}
 
-	cert, err := tls.LoadX509KeyPair(filepath.Join(nd, "node.crt"), filepath.Join(nd, "node.key"))
+	cert, err := loadNodeCert(nd)
 	if err != nil {
 		return err
 	}
+	s.cert.Store(cert)
 	caPEM, err := os.ReadFile(filepath.Join(nd, "ca.crt"))
 	if err != nil {
 		return err
 	}
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(caPEM)
+	s.caPool = pool
 	tc := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		ClientCAs:    pool,
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		MinVersion:   tls.VersionTLS13,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.cert.Load(), nil },
+		ClientCAs:      pool,
+		ClientAuth:     tls.RequireAndVerifyClientCert,
+		MinVersion:     tls.VersionTLS13,
 		VerifyPeerCertificate: func(_ [][]byte, chains [][]*x509.Certificate) error {
 			if len(chains) == 0 || chains[0][0].Subject.CommonName != pki.PanelName {
 				return errors.New("not the panel")
@@ -263,6 +302,8 @@ func Run(ctx context.Context, dir string, log *slog.Logger) error {
 		go func() { time.Sleep(300 * time.Millisecond); os.Exit(3) }() // systemd starts it again
 	})
 	mux.HandleFunc("POST /v1/update", s.update)
+	mux.HandleFunc("POST /v1/csr", s.newCSR)
+	mux.HandleFunc("PUT /v1/cert", s.putCert)
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", s.state.Port), Handler: mux, TLSConfig: tc, ReadHeaderTimeout: 10 * time.Second}
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
@@ -278,6 +319,100 @@ func Run(ctx context.Context, dir string, log *slog.Logger) error {
 		return nil
 	}
 	return err
+}
+
+// loadNodeCert loads node.crt and node.key, and finishes a renewal that stopped half way:
+// putCert renames the new key into place first, then the new certificate.
+func loadNodeCert(nd string) (*tls.Certificate, error) {
+	crt, key := filepath.Join(nd, "node.crt"), filepath.Join(nd, "node.key")
+	c, err := tls.LoadX509KeyPair(crt, key)
+	if err == nil {
+		return &c, nil
+	}
+	if c2, err2 := tls.LoadX509KeyPair(crt+".new", key); err2 == nil {
+		os.Rename(crt+".new", crt)
+		return &c2, nil
+	}
+	return nil, err
+}
+
+// newCSR makes a new key to renew the node certificate and returns its certificate request.
+// The key waits in node.key.new until putCert gets the certificate.
+func (s *Server) newCSR(w http.ResponseWriter, r *http.Request) {
+	keyPEM, csrPEM, err := pki.NewNodeKey()
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if err := writeFileSync(filepath.Join(s.dir, "node.key.new"), keyPEM); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	writeJSON(w, map[string]any{"csr": string(csrPEM), "addrs": addrStrings()})
+}
+
+// putCert installs a renewed certificate for the key from newCSR and serves it at once.
+func (s *Server) putCert(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Cert string `json:"cert"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil || req.Cert == "" {
+		http.Error(w, "cert needed", 400)
+		return
+	}
+	keyPath, crtPath := filepath.Join(s.dir, "node.key"), filepath.Join(s.dir, "node.crt")
+	keyPEM, err := os.ReadFile(keyPath + ".new")
+	if err != nil {
+		http.Error(w, "no renewal was started", 409)
+		return
+	}
+	pair, err := tls.X509KeyPair([]byte(req.Cert), keyPEM)
+	if err != nil {
+		http.Error(w, "the certificate is not for the new key: "+err.Error(), 400)
+		return
+	}
+	if pair.Leaf == nil {
+		if pair.Leaf, err = x509.ParseCertificate(pair.Certificate[0]); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+	}
+	if err := pki.VerifyNodeCert(s.caPool, pair.Leaf, s.state.ID, false); err != nil {
+		http.Error(w, "the certificate is not valid for this node: "+err.Error(), 400)
+		return
+	}
+	if err := writeFileSync(crtPath+".new", []byte(req.Cert)); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if err := os.Rename(keyPath+".new", keyPath); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if err := os.Rename(crtPath+".new", crtPath); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	s.cert.Store(&pair)
+	s.log.Info("node certificate renewed", "until", pair.Leaf.NotAfter.Format(time.DateOnly))
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// writeFileSync writes a private file and flushes it to disk before it is renamed into place.
+func writeFileSync(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // catchUpGeo updates the geo files at once when the panel has newer ones, so names of a new
@@ -405,13 +540,20 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, p)
 }
 
-// update downloads a new binary from the URL the panel gives, swaps it and restarts.
+// update downloads a new binary from the URL the panel gives, checks it against the SHA-256
+// the panel sends over mTLS, swaps it and restarts.
 func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		SHA256 string `json:"sha256"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.URL == "" {
 		http.Error(w, "url needed", 400)
+		return
+	}
+	want, err := hex.DecodeString(req.SHA256)
+	if err != nil || len(want) != sha256.Size {
+		http.Error(w, "sha256 needed", 400)
 		return
 	}
 	exe, err := os.Executable()
@@ -419,7 +561,8 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	hc := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: strings.Contains(req.URL, s.state.Panel)}}}
+	// the panel may have no trusted certificate; the SHA-256 is what proves the binary
+	hc := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: strings.HasPrefix(req.URL, s.state.Panel)}}}
 	resp, err := hc.Get(req.URL)
 	if err != nil {
 		http.Error(w, err.Error(), 502)
@@ -436,12 +579,19 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
 		f.Close()
+		os.Remove(tmp)
 		http.Error(w, err.Error(), 502)
 		return
 	}
 	f.Close()
+	if !hmac.Equal(h.Sum(nil), want) {
+		os.Remove(tmp)
+		http.Error(w, "the download does not match the SHA-256 the panel sent", 502)
+		return
+	}
 	if out, err := exec.Command(tmp, "version").CombinedOutput(); err != nil {
 		os.Remove(tmp)
 		http.Error(w, "the new binary does not run: "+strings.TrimSpace(string(out)), 502)
@@ -462,33 +612,64 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 // Client is the panel's connection to one node.
 type Client struct {
-	ID   int64
-	Addr string // host:port
-	hc   *http.Client
+	ID     int64
+	Addr   string // host:port
+	hc     *http.Client
+	serial atomic.Pointer[string] // serial of the node certificate in the last handshake
 }
 
-// NewClient prepares an mTLS client for a node.
-func NewClient(id int64, host string, port int, ca *pki.CA) *Client {
+// NewClient prepares an mTLS client for a node. accept says whether a certificate serial is
+// one the panel issued to this node and still trusts: a node joined again, or one whose key
+// was lost, has an older certificate that must fail.
+func NewClient(id int64, host string, port int, ca *pki.CA, accept func(serial string) bool) *Client {
+	c := &Client{ID: id, Addr: net.JoinHostPort(host, fmt.Sprint(port))}
+	pool := ca.Pool()
 	tc := &tls.Config{
-		Certificates: []tls.Certificate{ca.Client},
-		RootCAs:      ca.Pool(),
-		ServerName:   pki.NodeName(id),
-		MinVersion:   tls.VersionTLS13,
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return ca.ClientCertificate() },
+		ServerName:           pki.NodeName(id),
+		MinVersion:           tls.VersionTLS13,
+		// checked in VerifyConnection instead, which still lets an expired certificate in so
+		// that it can be renewed
+		InsecureSkipVerify: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("the node sent no certificate")
+			}
+			leaf := cs.PeerCertificates[0]
+			if err := pki.VerifyNodeCert(pool, leaf, id, true); err != nil {
+				return fmt.Errorf("node certificate: %w", err)
+			}
+			sn := leaf.SerialNumber.Text(16)
+			if accept != nil && !accept(sn) {
+				return errors.New("the node certificate was replaced or revoked: join the node again")
+			}
+			c.serial.Store(&sn)
+			return nil
+		},
 	}
-	return &Client{
-		ID:   id,
-		Addr: net.JoinHostPort(host, fmt.Sprint(port)),
-		hc: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
-			TLSClientConfig:     tc,
-			ForceAttemptHTTP2:   true,
-			MaxIdleConnsPerHost: 4,
-			IdleConnTimeout:     5 * time.Minute,
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		}},
+	c.hc = &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
+		TLSClientConfig:     tc,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     5 * time.Minute,
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	}}
+	return c
+}
+
+// Serial is the serial of the certificate the node showed in the last handshake.
+func (c *Client) Serial() string {
+	if p := c.serial.Load(); p != nil {
+		return *p
 	}
+	return ""
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	return c.doWith(c.hc, ctx, method, path, in, out)
+}
+
+func (c *Client) doWith(hc *http.Client, ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, _ := json.Marshal(in)
@@ -499,7 +680,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.hc.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
@@ -555,6 +736,24 @@ func (c *Client) Restart(ctx context.Context) error {
 	return c.do(ctx, "POST", "/v1/restart", nil, nil)
 }
 
-func (c *Client) Update(ctx context.Context, url string) error {
-	return c.do(ctx, "POST", "/v1/update", map[string]string{"url": url}, nil)
+func (c *Client) Update(ctx context.Context, url, sum string) error {
+	long := *c.hc
+	long.Timeout = 6 * time.Minute // the node downloads the whole binary before it answers
+	return c.doWith(&long, ctx, "POST", "/v1/update", map[string]string{"url": url, "sha256": sum}, nil)
+}
+
+// NewCSR has the node make a new key for renewing its certificate. It returns the key's
+// certificate request and the node's addresses.
+func (c *Client) NewCSR(ctx context.Context) (csr string, addrs []string, err error) {
+	var out struct {
+		CSR   string   `json:"csr"`
+		Addrs []string `json:"addrs"`
+	}
+	err = c.do(ctx, "POST", "/v1/csr", nil, &out)
+	return out.CSR, out.Addrs, err
+}
+
+// PutCert gives the node its renewed certificate, for the key from NewCSR.
+func (c *Client) PutCert(ctx context.Context, cert string) error {
+	return c.do(ctx, "PUT", "/v1/cert", map[string]string{"cert": cert}, nil)
 }

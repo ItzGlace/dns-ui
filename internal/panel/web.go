@@ -2,7 +2,9 @@ package panel
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,9 +32,12 @@ type webServer struct {
 	p      *Panel
 	mu     sync.Mutex
 	srvs   []*http.Server
+	lns    []net.Listener
 	base   string
 	tls    bool
-	fails  sync.Map // ip -> *failCount
+	fails  sync.Map // tryKey -> *failCount
+	swept  time.Time
+	totp   sync.Map // admin id -> last two-factor time step used, so a code works once
 	static fs.FS
 }
 
@@ -74,12 +79,16 @@ func (w *webServer) start() error {
 	}}
 
 	main := http.NewServeMux()
-	if doh != nil && (doh.Port == 0 || doh.Port == gen.Port) {
-		main.HandleFunc(dohPath(doh), w.doh)
+	if err := handle(main, w.base, http.StripPrefix(strings.TrimSuffix(w.base, "/"), w.app())); err != nil {
+		return fmt.Errorf("panel path %q: %w", w.base, err)
 	}
-	main.Handle(w.base, http.StripPrefix(strings.TrimSuffix(w.base, "/"), w.app()))
 	if w.base != "/" {
-		main.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) { http.NotFound(rw, r) })
+		handle(main, "/", http.NotFoundHandler())
+	}
+	if doh != nil && (doh.Port == 0 || doh.Port == gen.Port) {
+		if err := handle(main, dohPath(doh), http.HandlerFunc(w.doh)); err != nil {
+			w.p.Log.Error("DoH path cannot be served, DoH is off", "comp", "dns", "err", err)
+		}
 	}
 	addr := net.JoinHostPort(gen.ListenIP, strconv.Itoa(gen.Port))
 	if err := w.serve(addr, main, tc); err != nil {
@@ -87,11 +96,23 @@ func (w *webServer) start() error {
 	}
 	if doh != nil && doh.Port != 0 && doh.Port != gen.Port {
 		mux := http.NewServeMux()
-		mux.HandleFunc(dohPath(doh), w.doh)
-		if err := w.serve(net.JoinHostPort(doh.IP, strconv.Itoa(doh.Port)), mux, tc); err != nil {
+		if err := handle(mux, dohPath(doh), http.HandlerFunc(w.doh)); err != nil {
+			w.p.Log.Error("DoH path cannot be served, DoH is off", "comp", "dns", "err", err)
+		} else if err := w.serve(net.JoinHostPort(doh.IP, strconv.Itoa(doh.Port)), mux, tc); err != nil {
 			w.p.Log.Error("DoH listener", "comp", "dns", "err", err)
 		}
 	}
+	return nil
+}
+
+// handle registers a pattern, turning the mux's panic on a bad or clashing one into an error.
+func handle(m *http.ServeMux, pattern string, h http.Handler) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v", r)
+		}
+	}()
+	m.Handle(pattern, h)
 	return nil
 }
 
@@ -113,6 +134,7 @@ func (w *webServer) serve(addr string, h http.Handler, tc *tls.Config) error {
 	}
 	srv := &http.Server{Handler: securityHeaders(h), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: nil}
 	w.srvs = append(w.srvs, srv)
+	w.lns = append(w.lns, ln)
 	if w.tls {
 		// ServeTLS (not a tls.NewListener) so HTTP/2 is offered: DNS-over-HTTPS clients need it
 		srv.TLSConfig = tc
@@ -124,23 +146,42 @@ func (w *webServer) serve(addr string, h http.Handler, tc *tls.Config) error {
 }
 
 func (w *webServer) stop() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for _, s := range w.srvs {
+	for _, s := range w.detach() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		s.Shutdown(ctx)
 		cancel()
 	}
-	w.srvs = nil
+}
+
+// detach closes the listeners at once, so the ports are free again, and returns the servers,
+// which may still be answering requests.
+func (w *webServer) detach() []*http.Server {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, ln := range w.lns {
+		ln.Close()
+	}
+	old := w.srvs
+	w.srvs, w.lns = nil, nil
+	return old
 }
 
 // restart applies new port, path or certificate settings after the current reply is sent.
+// restart opens the listeners again with the current settings. The new ones are up a moment
+// after the old ones close; requests already running finish on the old servers.
 func (w *webServer) restart() {
 	go func() {
 		time.Sleep(500 * time.Millisecond)
-		w.stop()
+		old := w.detach()
 		if err := w.start(); err != nil {
 			w.p.Log.Error("panel restart failed", "comp", "panel", "err", err)
+		}
+		for _, s := range old {
+			go func(s *http.Server) {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				s.Shutdown(ctx)
+			}(s)
 		}
 	}()
 }
@@ -190,7 +231,7 @@ func (w *webServer) doh(rw http.ResponseWriter, r *http.Request) {
 	w.p.DNS.ServeDoH(rw, r, clientIP(r))
 }
 
-var pages = map[string]string{"/": "index.html", "/dns": "dns.html", "/nodes": "nodes.html", "/clients": "clients.html", "/settings": "settings.html", "/logs": "logs.html"}
+var pages = map[string]string{"/": "index.html", "/dns": "dns.html", "/nodes": "nodes.html", "/clients": "clients.html", "/settings": "settings.html", "/logs": "logs.html", "/api-docs": "api.html"}
 
 // app serves everything under the panel path.
 func (w *webServer) app() http.Handler {
@@ -263,27 +304,77 @@ func (w *webServer) page(rw http.ResponseWriter, r *http.Request, name string) {
 	rw.Write(b)
 }
 
-// nodeScript is the installer a new node runs: bash <(curl -Ls <panel>/node.sh) --join TOKEN
+// nodeScript is the installer a new node runs. The install command from joinToken checks its
+// SHA-256 before running it, and it checks the binary the same way.
 func (w *webServer) nodeScript(rw http.ResponseWriter, r *http.Request) {
-	base := w.baseURL(r)
+	sh, err := w.renderNodeSh(w.baseURL(r))
+	if err != nil {
+		http.Error(rw, err.Error(), 500)
+		return
+	}
 	rw.Header().Set("Content-Type", "text/x-shellscript")
-	fmt.Fprintf(rw, nodeSh, base)
+	io.WriteString(rw, sh)
+}
+
+// renderNodeSh is node.sh for a panel URL. It must give the same bytes every time, since the
+// install command carries its SHA-256.
+func (w *webServer) renderNodeSh(base string) (string, error) {
+	sum, err := exeSum()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(nodeSh, base, versionString(), runtime.GOARCH, sum), nil
+}
+
+var (
+	exeSumOnce sync.Once
+	exeSumVal  string
+	exeSumErr  error
+)
+
+// exeSum is the SHA-256 of this program's file, which /dl/ serves to nodes.
+func exeSum() (string, error) {
+	exeSumOnce.Do(func() {
+		exe, err := os.Executable()
+		if err != nil {
+			exeSumErr = err
+			return
+		}
+		f, err := os.Open(exe)
+		if err != nil {
+			exeSumErr = err
+			return
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			exeSumErr = err
+			return
+		}
+		exeSumVal = hex.EncodeToString(h.Sum(nil))
+	})
+	return exeSumVal, exeSumErr
 }
 
 const nodeSh = `#!/usr/bin/env bash
-# DNS-UI node installer. Usage: bash <(curl -Ls <panel>/node.sh) --join TOKEN [--port 2097]
-set -e
+# DNS-UI node installer. Run the install command from the panel's Nodes page: it checks this
+# file's SHA-256 and passes the join token (bash node.sh --join TOKEN [--port 2097]).
+set -euo pipefail
 PANEL=%q
+VERSION=%q
+PANEL_ARCH=%q
+PANEL_SUM=%q
 TOKEN=""; PORT=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --join) TOKEN="$2"; shift 2;;
-    --port) PORT="$2"; shift 2;;
+    --join) TOKEN="${2:-}"; shift 2 || shift;;
+    --port) PORT="${2:-}"; shift 2 || shift;;
     *) shift;;
   esac
 done
-[ -n "$TOKEN" ] || { echo "Usage: node.sh --join TOKEN"; exit 1; }
+[ -n "$TOKEN" ] || { echo "Run the install command from the panel's Nodes page."; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "Run as root."; exit 1; }
+[ -d /run/systemd/system ] || { echo "DNS-UI needs systemd."; exit 1; }
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64;;
   aarch64|arm64) ARCH=arm64;;
@@ -294,12 +385,24 @@ if ! command -v nft >/dev/null 2>&1; then
   elif command -v dnf >/dev/null 2>&1; then dnf install -y -q nftables;
   elif command -v yum >/dev/null 2>&1; then yum install -y -q nftables; fi
 fi
-echo "Downloading DNS-UI ($ARCH) from the panel..."
-curl -fsSLk -o /usr/local/bin/dns-ui.new "${PANEL}dl/dns-ui-linux-${ARCH}"
-chmod +x /usr/local/bin/dns-ui.new
-mv -f /usr/local/bin/dns-ui.new /usr/local/bin/dns-ui
-mkdir -p /etc/dns-ui
-/usr/local/bin/dns-ui node join "$TOKEN" ${PORT:+--port "$PORT"}
+# the panel's own binary is checked against its SHA-256; another CPU type comes straight from
+# GitHub with its certificate checked
+if [ "$ARCH" = "$PANEL_ARCH" ]; then
+  URL="${PANEL}dl/dns-ui-linux-${ARCH}"; SUM=$PANEL_SUM; INSECURE=-k
+else
+  URL="https://github.com/Sir-MmD/dns-ui/releases/download/${VERSION}/dns-ui-linux-${ARCH}"; SUM=""; INSECURE=""
+fi
+NEW=/usr/local/bin/dns-ui.new
+echo "Downloading DNS-UI $VERSION ($ARCH)..."
+mkdir -p /usr/local/bin
+curl -fsSL $INSECURE -o "$NEW" "$URL"
+if [ -n "$SUM" ] && ! echo "$SUM  $NEW" | sha256sum -c --quiet >/dev/null 2>&1; then
+  rm -f "$NEW"; echo "The download does not match the panel's binary, stopping."; exit 1
+fi
+chmod +x "$NEW"
+mv -f "$NEW" /usr/local/bin/dns-ui
+mkdir -p /etc/dns-ui && chmod 700 /etc/dns-ui
+DNS_UI_JOIN="$TOKEN" /usr/local/bin/dns-ui node join ${PORT:+--port "$PORT"}
 cat > /etc/systemd/system/dns-ui.service <<'UNIT'
 [Unit]
 Description=DNS-UI
@@ -397,33 +500,83 @@ func adminID(r *http.Request) int64 {
 	return id
 }
 
-// blocked reports whether an address made too many failed sign-ins (5 in 15 minutes).
-func (w *webServer) blocked(ip string) bool {
-	v, ok := w.fails.Load(ip)
-	if !ok {
-		return false
+const (
+	maxTries = 5                // sign-in attempts from one address
+	trySpan  = 15 * time.Minute // in this time, and then the address waits as long
+)
+
+// tryKey groups addresses for the attempt limit: one IPv4 address, or a whole IPv6 /64 (one
+// customer's network, where new addresses cost nothing).
+func tryKey(ip netip.Addr) string {
+	ip = ip.Unmap()
+	if ip.Is6() {
+		p, _ := ip.Prefix(64)
+		return p.String()
 	}
-	f := v.(*failCount)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return time.Now().Before(f.until)
+	return ip.String()
 }
 
-func (w *webServer) failed(ip string) (attempt int, nowBlocked bool) {
-	v, _ := w.fails.LoadOrStore(ip, &failCount{})
+// try counts one attempt before the password or token is checked, so requests sent in
+// parallel cannot get past the limit. ok=false: the address is blocked for now.
+func (w *webServer) try(key string) (attempt int, ok bool) {
+	now := time.Now()
+	w.sweepTries(now)
+	v, _ := w.fails.LoadOrStore(key, &failCount{first: now})
 	f := v.(*failCount)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if time.Since(f.first) > 15*time.Minute {
-		f.n, f.first = 0, time.Now()
+	if now.Before(f.until) {
+		return 0, false
+	}
+	if now.Sub(f.first) > trySpan {
+		f.n, f.first = 0, now
 	}
 	f.n++
-	if f.n >= 5 {
-		f.until = time.Now().Add(15 * time.Minute)
-		f.n = 0
-		return 5, true
+	if f.n > maxTries {
+		f.n, f.until = 0, now.Add(trySpan)
+		return 0, false
 	}
-	return f.n, false
+	return f.n, true
+}
+
+// tryFailed reports whether this failed attempt used up the address's tries, and blocks it.
+func (w *webServer) tryFailed(key string, attempt int) bool {
+	if attempt < maxTries {
+		return false
+	}
+	if v, ok := w.fails.Load(key); ok {
+		f := v.(*failCount)
+		f.mu.Lock()
+		f.n, f.until = 0, time.Now().Add(trySpan)
+		f.mu.Unlock()
+	}
+	return true
+}
+
+// tryOK forgets the attempts of an address after a success.
+func (w *webServer) tryOK(key string) { w.fails.Delete(key) }
+
+// sweepTries drops old entries now and then, so the map cannot grow without end.
+func (w *webServer) sweepTries(now time.Time) {
+	w.mu.Lock()
+	due := now.Sub(w.swept) > time.Minute
+	if due {
+		w.swept = now
+	}
+	w.mu.Unlock()
+	if !due {
+		return
+	}
+	w.fails.Range(func(k, v any) bool {
+		f := v.(*failCount)
+		f.mu.Lock()
+		old := now.After(f.until) && now.Sub(f.first) > trySpan
+		f.mu.Unlock()
+		if old {
+			w.fails.Delete(k)
+		}
+		return true
+	})
 }
 
 func (w *webServer) setSession(rw http.ResponseWriter, r *http.Request, adminID int64) error {
@@ -466,7 +619,7 @@ func (w *webServer) audit(r *http.Request, kind, event, details, result string) 
 	ip := clientIP(r)
 	from := ip.String()
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-		details += " (API)"
+		details = strings.TrimSpace(details + " (API)")
 	}
 	w.p.DB.Audit(store.AuditEntry{Kind: kind, Event: event, Details: details, IP: from, CC: w.p.Country(ip), Result: result})
 }

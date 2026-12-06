@@ -138,7 +138,7 @@ func ruleset(cfg Config) (string, map[int64]bool) {
 	return b.String(), groups
 }
 
-func (l *nftL4) apply(cfg Config) error {
+func (l *nftL4) apply(cfg Config, allowed func(client netip.Addr, gid int64) bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	script, groups := ruleset(cfg)
@@ -165,7 +165,7 @@ func (l *nftL4) apply(cfg Config) error {
 		}
 		for c, mp := range m {
 			left := mp.expires.Sub(now)
-			if left <= time.Second {
+			if left <= time.Second || !allowed(c, gid) {
 				delete(m, c)
 				continue
 			}

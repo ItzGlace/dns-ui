@@ -51,9 +51,25 @@ type Server struct {
 	running bool
 	started time.Time
 	status  []ListenerStatus
-	recent  sync.Map // l4 mapping cache: key -> time of mapping
+	recent  sync.Map // l4 mapping cache: mapKey -> mapSeen
+	stored  atomic.Int64
 	total   atomic.Int64
 	l4fail  atomic.Int64
+
+	inflight chan struct{} // queries being answered, to drop floods instead of piling up
+	mapSem   chan struct{} // Layer 4 mappings being installed
+	mapRate  rateGate      // new Layer 4 mappings per second
+	rrl      rrl
+}
+
+type mapKey struct {
+	group  int64
+	client netip.Addr
+}
+
+type mapSeen struct {
+	name string
+	at   time.Time
 }
 
 // ListenerStatus reports one listener.
@@ -66,7 +82,9 @@ type ListenerStatus struct {
 
 // New creates a stopped server.
 func New(log *slog.Logger, lg *logs.Logs, country Country, mapper Mapper, certs func() *tls.Certificate) *Server {
-	s := &Server{log: log, logs: lg, country: country, mapper: mapper, certs: certs}
+	s := &Server{log: log, logs: lg, country: country, mapper: mapper, certs: certs,
+		inflight: make(chan struct{}, 4096), mapSem: make(chan struct{}, 16),
+		mapRate: rateGate{rate: 200, burst: 1000}}
 	s.policy.Store(NewPolicy())
 	r, _ := resolver.New(nil, 20000)
 	s.resolver.Store(r)
@@ -271,18 +289,70 @@ func remoteAddr(w dns.ResponseWriter) netip.Addr {
 }
 
 func (s *Server) serve(w dns.ResponseWriter, r *dns.Msg, proto string) {
-	resp := s.Answer(context.Background(), r, remoteAddr(w), proto)
+	select {
+	case s.inflight <- struct{}{}:
+		defer func() { <-s.inflight }()
+	default:
+		return // overloaded: drop it, the client asks again
+	}
+	client := remoteAddr(w)
+	resp := s.Answer(context.Background(), r, client, proto)
 	if resp == nil {
 		return
 	}
 	if proto == "udp" {
-		size := uint16(512)
-		if o := r.IsEdns0(); o != nil {
-			size = o.UDPSize()
+		size := 512
+		if o := r.IsEdns0(); o != nil && int(o.UDPSize()) > size {
+			size = int(o.UDPSize())
 		}
-		resp.Truncate(int(size))
+		if size > maxUDP {
+			size = maxUDP
+		}
+		if len(r.Question) == 1 {
+			if send, slip := s.rrl.check(client, r.Question[0]); !send {
+				if !slip {
+					return
+				}
+				m := new(dns.Msg)
+				m.SetReply(r)
+				m.Truncated = true
+				resp = m
+			}
+		}
+		resp.Truncate(size)
 	}
 	w.WriteMsg(resp)
+}
+
+// mapL4 installs a Layer 4 mapping, with a limit on how many start each second and run at
+// once, so a flood of spoofed queries cannot queue up without end.
+func (s *Server) mapL4(ctx context.Context, g *GroupRule, client netip.Addr, name string) error {
+	if !s.mapRate.allow() {
+		return errors.New("too many new Layer 4 mappings, try again")
+	}
+	mctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	select {
+	case s.mapSem <- struct{}{}:
+		defer func() { <-s.mapSem }()
+	case <-mctx.Done():
+		return mctx.Err()
+	}
+	return s.mapper.MapL4(mctx, g.NodeID, g.ID, g.Pool, client, name)
+}
+
+// remember stores a mapping in the cache and now and then drops old ones.
+func (s *Server) remember(key mapKey, name string) {
+	now := time.Now()
+	s.recent.Store(key, mapSeen{name, now})
+	if s.stored.Add(1)%4096 == 0 {
+		s.recent.Range(func(k, v any) bool {
+			if now.Sub(v.(mapSeen).at) > 2*time.Minute {
+				s.recent.Delete(k)
+			}
+			return true
+		})
+	}
 }
 
 // Answer builds the reply to one query from a client. It is shared by every listener.
@@ -358,12 +428,11 @@ func (s *Server) group(ctx context.Context, r *dns.Msg, p *Policy, g *GroupRule,
 			ip = g.Pool
 			hdr.Ttl = 30
 			if s.mapper != nil && client.Is4() {
-				key := fmt.Sprintf("%d|%s|%s", g.ID, client, q.Name)
-				if last, ok := s.recent.Load(key); !ok || time.Since(last.(time.Time)) > 60*time.Second {
-					mctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-					err := s.mapper.MapL4(mctx, g.NodeID, g.ID, g.Pool, client, strings.TrimSuffix(q.Name, "."))
-					cancel()
-					if err != nil {
+				// one mapping per client and group: a name of the group other than the last
+				// one looked up must re-point it
+				key, name := mapKey{g.ID, client}, strings.TrimSuffix(q.Name, ".")
+				if v, ok := s.recent.Load(key); !ok || v.(mapSeen).name != name || time.Since(v.(mapSeen).at) > 60*time.Second {
+					if err := s.mapL4(ctx, g, client, name); err != nil {
 						s.l4fail.Add(1)
 						s.log.Warn("l4 mapping failed", "group", g.Name, "client", client, "name", q.Name, "err", err)
 						m.Rcode = dns.RcodeServerFailure
@@ -371,7 +440,7 @@ func (s *Server) group(ctx context.Context, r *dns.Msg, p *Policy, g *GroupRule,
 						e.Answer = "mapping failed"
 						return m, true
 					}
-					s.recent.Store(key, time.Now())
+					s.remember(key, name)
 				}
 			}
 		} else {

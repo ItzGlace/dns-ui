@@ -132,7 +132,7 @@ func (w *webServer) overview(rw http.ResponseWriter, r *http.Request) {
 			up = append(up, q.MS)
 		}
 		age := int(now.Sub(time.UnixMilli(q.TS)).Seconds())
-		if age < 60 {
+		if age >= 0 && age < 60 { // a node whose clock runs ahead sends times from the future
 			hist[59-age][q.Layer]++
 		}
 	}

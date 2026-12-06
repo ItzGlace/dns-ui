@@ -85,6 +85,7 @@ type Engine struct {
 	events func(logs.Conn)
 	acme   func(host, path string) ([]byte, bool) // answers HTTP-01 challenges on port 80 (panel only)
 
+	applyMu  sync.Mutex // one Apply at a time, so an older config never lands after a newer one
 	cfg      atomic.Pointer[compiled]
 	res      atomic.Pointer[resolver.Resolver]
 	l4       *nftL4
@@ -143,8 +144,10 @@ func New(o Options) *Engine {
 	e.l4 = newL4(o.Log)
 	if o.Geo != nil {
 		o.Geo.OnChange(func(*geo.Files) {
+			e.applyMu.Lock()
+			defer e.applyMu.Unlock()
 			if c := e.cfg.Load(); c != nil {
-				e.Apply(c.cfg)
+				e.apply(c.cfg)
 			}
 		})
 	}
@@ -157,6 +160,12 @@ func (e *Engine) Config() Config { return e.cfg.Load().cfg }
 // Apply switches to a new config: rebuilds the name matcher, starts or stops the Layer 7
 // listeners and rewrites the Layer 4 rules.
 func (e *Engine) Apply(cfg Config) error {
+	e.applyMu.Lock()
+	defer e.applyMu.Unlock()
+	return e.apply(cfg)
+}
+
+func (e *Engine) apply(cfg Config) error {
 	c := &compiled{cfg: cfg, groups: map[int64]*GroupConf{}, clients: map[netip.Addr]*ClientConf{}, trusted: map[netip.Addr]bool{}}
 	for _, t := range cfg.Trusted {
 		if a, err := netip.ParseAddr(t); err == nil {
@@ -212,15 +221,20 @@ func (e *Engine) Apply(cfg Config) error {
 	}
 	e.cfg.Store(c)
 	e.buckets.Clear()
-	e.refreshSelf()
 
 	var errs []error
 	if err := e.setL7(cfg.L7); err != nil {
 		errs = append(errs, err)
 	}
-	if err := e.l4.apply(cfg); err != nil {
+	// mappings of clients that were blocked or removed are not carried over
+	allowed := func(a netip.Addr, gid int64) bool {
+		cl, ok := c.client(a)
+		return ok && cl.allows(gid)
+	}
+	if err := e.l4.apply(cfg, allowed); err != nil {
 		errs = append(errs, fmt.Errorf("layer 4: %w", err))
 	}
+	e.refreshSelf(cfg.Pool) // after Layer 4 added the pool IPs to the interface
 	return errors.Join(errs...)
 }
 
@@ -319,14 +333,24 @@ func (c *compiled) rate(a netip.Addr) int64 {
 }
 
 // refreshSelf records this server's own addresses: the proxies never connect to them.
-func (e *Engine) refreshSelf() {
+func (e *Engine) refreshSelf(pool []string) {
 	self := map[netip.Addr]bool{}
 	for _, a := range LocalAddrs() {
 		self[a] = true
 	}
+	for _, s := range pool {
+		if a, err := netip.ParseAddr(s); err == nil {
+			self[a.Unmap()] = true
+		}
+	}
 	e.mu.Lock()
 	e.selfIPs = self
 	e.mu.Unlock()
+}
+
+var notPublic = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4"),
 }
 
 // allowedDest keeps the proxies from reaching private networks or this server itself.
@@ -335,8 +359,8 @@ func (e *Engine) allowedDest(a netip.Addr) bool {
 	if !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() {
 		return false
 	}
-	// 100.64.0.0/10 (carrier NAT) and 198.18.0.0/15 (benchmarks) are not public either
-	for _, p := range []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("198.18.0.0/15")} {
+	// "this network", carrier NAT, benchmarks and the reserved class E are not public either
+	for _, p := range notPublic {
 		if p.Contains(a) {
 			return false
 		}

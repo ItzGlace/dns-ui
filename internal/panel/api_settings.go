@@ -68,6 +68,16 @@ func (w *webServer) getSettings(rw http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// dohListener is the DNS over HTTPS listener of a DNS config, or a zero one.
+func dohListener(d config.DNS) config.Listener {
+	for _, l := range d.Listeners {
+		if l.Proto == "doh" {
+			return l
+		}
+	}
+	return config.Listener{}
+}
+
 func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 	sec := r.PathValue("section")
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -95,9 +105,15 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.Path = strings.TrimSpace(v.Path)
-		if !strings.HasPrefix(v.Path, "/") || !strings.HasSuffix(v.Path, "/") || strings.ContainsAny(v.Path, " ?#") {
-			fail("the URI path must start and end with /")
+		if !strings.HasSuffix(v.Path, "/") || !config.ValidPath(v.Path) {
+			fail("the URI path must start and end with / and have only letters, digits and . _ ~ - /")
 			return
+		}
+		for _, l := range config.LoadDNS(w.p.DB).Listeners {
+			if l.Proto == "doh" && l.Enabled && (l.Port == 0 || l.Port == v.Port) && dohPath(&l) == v.Path {
+				fail("DNS over HTTPS uses this path on this port")
+				return
+			}
 		}
 		v.Domain = strings.ToLower(strings.TrimSpace(v.Domain))
 		if v.PublicLimitGB < 0 || v.PublicSpeedMbps < 0 {
@@ -160,6 +176,7 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 		}
 	case config.KeyDNS:
 		old := config.LoadDNS(w.p.DB)
+		oldDoH := dohListener(old) // before decoding: v shares old's listener slice
 		v := old
 		if err := json.Unmarshal(body, &v); err != nil {
 			fail(err.Error())
@@ -174,8 +191,16 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 				fail(strings.ToUpper(l.Proto) + ": enter a port between 1 and 65535")
 				return
 			}
-			if l.Proto == "doh" && l.Path == "" {
-				v.Listeners[i].Path = "/dns-query"
+			if l.Proto == "doh" {
+				if l.Path == "" {
+					v.Listeners[i].Path = "/dns-query"
+				}
+				p := dohPath(&v.Listeners[i])
+				gen := config.LoadGeneral(w.p.DB)
+				if !config.ValidPath(p) || p == "/" || ((l.Port == 0 || l.Port == gen.Port) && p == gen.Path) {
+					fail("DoH: use a path like /dns-query (letters, digits and . _ ~ - /), not / or the panel path")
+					return
+				}
 			}
 		}
 		var ups []string
@@ -205,7 +230,9 @@ func (w *webServer) putSettings(rw http.ResponseWriter, r *http.Request) {
 				out["warning"] = err.Error()
 			}
 		}
-		w.restart() // DoH lives on the web server
+		if oldDoH != dohListener(v) {
+			w.restart() // DoH lives on the web server
+		}
 		w.audit(r, "change", "Settings changed", "DNS server", "saved")
 	case config.KeyGeo:
 		v := config.LoadGeo(w.p.DB)
@@ -529,21 +556,33 @@ func (w *webServer) putAccount(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 401, "sign in first")
 		return
 	}
+	key := "account|" + tryKey(clientIP(r))
+	attempt, allowed := w.try(key)
+	if !allowed {
+		writeErr(rw, 429, "too many wrong passwords, try again in 15 minutes")
+		return
+	}
 	if !store.CheckPassword(a.PassHash, in.Current) {
+		w.tryFailed(key, attempt)
 		writeErr(rw, 400, "the current password is wrong")
 		return
 	}
+	w.tryOK(key)
 	var what []string
 	if u := strings.TrimSpace(in.Username); u != "" && u != a.Username {
 		a.Username = u
 		what = append(what, "username")
 	}
 	if in.Password != "" {
-		if len(in.Password) < 8 {
-			writeErr(rw, 400, "use at least 8 characters for the password")
+		if err := store.PasswordOK(in.Password); err != nil {
+			writeErr(rw, 400, err.Error())
 			return
 		}
-		h, _ := store.HashPassword(in.Password)
+		h, err := store.HashPassword(in.Password)
+		if err != nil {
+			writeErr(rw, 400, err.Error())
+			return
+		}
 		a.PassHash = h
 		what = append(what, "password")
 	}
@@ -563,6 +602,14 @@ func (w *webServer) putAccount(rw http.ResponseWriter, r *http.Request) {
 	if err := w.p.DB.UpdateAdmin(a); err != nil {
 		writeErr(rw, 400, err.Error())
 		return
+	}
+	if len(what) > 0 {
+		// a stolen session must not outlive a new password or two-factor setting
+		keep := ""
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			keep = c.Value
+		}
+		w.p.DB.DeleteOtherSessions(a.ID, keep)
 	}
 	w.audit(r, "change", "Account changed", strings.Join(what, ", "), "saved")
 	writeJSON(rw, map[string]bool{"ok": true})

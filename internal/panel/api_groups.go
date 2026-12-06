@@ -338,6 +338,17 @@ func (p *Panel) validateGroup(g *store.Group) error {
 	return nil
 }
 
+func (w *webServer) getGroup(rw http.ResponseWriter, r *http.Request) {
+	g, err := w.p.DB.Group(pathID(r))
+	if err != nil {
+		writeErr(rw, 404, "no such group")
+		return
+	}
+	var n int64
+	w.p.DB.R.QueryRow(`SELECT COALESCE(SUM(n),0) FROM roll_dns WHERE minute>=? AND group_id=?`, time.Now().Add(-24*time.Hour).Unix(), g.ID).Scan(&n)
+	writeJSON(rw, groupOut{g, n})
+}
+
 func (w *webServer) saveGroup(rw http.ResponseWriter, r *http.Request) {
 	var g store.Group
 	if err := readJSON(r, &g); err != nil {
@@ -441,6 +452,17 @@ func (w *webServer) toggleGroup(rw http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(rw, 404, "no such group")
 		return
+	}
+	if in.Enabled {
+		n, err := w.p.DB.Node(g.NodeID)
+		if err != nil {
+			writeErr(rw, 400, "the server this group forwards to is gone: edit the group first")
+			return
+		}
+		if (g.Layer == "L7" && !n.L7) || (g.Layer == "L4" && !n.L4) {
+			writeErr(rw, 400, n.Name+" does not serve "+g.Layer+" any more: edit the group first")
+			return
+		}
 	}
 	g.Enabled = in.Enabled
 	if err := w.p.DB.SaveGroup(g); err != nil {

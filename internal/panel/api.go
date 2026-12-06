@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sir-MmD/dns-ui/internal/config"
@@ -14,75 +15,39 @@ import (
 	"github.com/Sir-MmD/dns-ui/internal/version"
 )
 
-// api routes /api/v1/... (paths here are relative to the panel path).
-func (w *webServer) api() http.Handler {
-	m := http.NewServeMux()
-	a := w.authed
-	// sign in
-	m.HandleFunc("POST /api/v1/login", w.login)
-	m.HandleFunc("POST /api/v1/logout", w.logout)
-	m.HandleFunc("POST /api/v1/node/join", w.nodeJoin)
-	m.HandleFunc("GET /api/v1/me", a(w.me))
-	m.HandleFunc("PUT /api/v1/ui/theme", a(w.putTheme))
-	m.HandleFunc("GET /api/v1/status", a(w.status))
-	m.HandleFunc("GET /api/v1/overview", a(w.overview))
-	// DNS groups
-	m.HandleFunc("GET /api/v1/groups", a(w.listGroups))
-	m.HandleFunc("POST /api/v1/groups", a(w.saveGroup))
-	m.HandleFunc("PUT /api/v1/groups/{id}", a(w.saveGroup))
-	m.HandleFunc("PATCH /api/v1/groups/{id}", a(w.toggleGroup))
-	m.HandleFunc("DELETE /api/v1/groups/{id}", a(w.deleteGroup))
-	m.HandleFunc("POST /api/v1/groups/check", a(w.checkGroupAPI))
-	m.HandleFunc("POST /api/v1/groups/order", a(w.orderGroups))
-	m.HandleFunc("GET /api/v1/geo/sites", a(w.geoSites))
-	// nodes
-	m.HandleFunc("GET /api/v1/nodes", a(w.listNodes))
-	m.HandleFunc("POST /api/v1/nodes", a(w.saveNode))
-	m.HandleFunc("PUT /api/v1/nodes/{id}", a(w.saveNode))
-	m.HandleFunc("PATCH /api/v1/nodes/{id}", a(w.toggleNode))
-	m.HandleFunc("DELETE /api/v1/nodes/{id}", a(w.deleteNode))
-	m.HandleFunc("POST /api/v1/nodes/{id}/restart", a(w.restartNode))
-	m.HandleFunc("POST /api/v1/nodes/{id}/token", a(w.nodeToken))
-	// clients
-	m.HandleFunc("GET /api/v1/clients", a(w.listClients))
-	m.HandleFunc("POST /api/v1/clients", a(w.saveClient))
-	m.HandleFunc("PUT /api/v1/clients/{id}", a(w.saveClient))
-	m.HandleFunc("PATCH /api/v1/clients/{id}", a(w.toggleClient))
-	m.HandleFunc("DELETE /api/v1/clients/{id}", a(w.deleteClient))
-	m.HandleFunc("POST /api/v1/clients/{id}/reset", a(w.resetClient))
-	// settings
-	m.HandleFunc("GET /api/v1/settings", a(w.getSettings))
-	m.HandleFunc("PUT /api/v1/settings/{section}", a(w.putSettings))
-	m.HandleFunc("GET /api/v1/dns", a(w.dnsStatus))
-	m.HandleFunc("POST /api/v1/dns/{action}", a(w.dnsAction))
-	m.HandleFunc("POST /api/v1/ssl/obtain", a(w.sslObtain))
-	m.HandleFunc("GET /api/v1/geo", a(w.geoInfo))
-	m.HandleFunc("POST /api/v1/geo/update", a(w.geoUpdate))
-	m.HandleFunc("GET /api/v1/backup", a(w.backup))
-	m.HandleFunc("POST /api/v1/restore", a(w.restore))
-	m.HandleFunc("POST /api/v1/telegram/test", a(w.telegramTest))
-	m.HandleFunc("GET /api/v1/tokens", a(w.listTokens))
-	m.HandleFunc("POST /api/v1/tokens", a(w.newToken))
-	m.HandleFunc("DELETE /api/v1/tokens/{id}", a(w.deleteToken))
-	m.HandleFunc("GET /api/v1/update", a(w.updateInfo))
-	m.HandleFunc("POST /api/v1/update/check", a(w.updateCheck))
-	m.HandleFunc("POST /api/v1/update/apply", a(w.updateApply))
-	m.HandleFunc("PUT /api/v1/account", a(w.putAccount))
-	m.HandleFunc("POST /api/v1/account/totp", a(w.totpSetup))
-	// logs
-	m.HandleFunc("GET /api/v1/logs/info", a(w.logInfo))
-	m.HandleFunc("GET /api/v1/logs/live", a(w.logLive))
-	m.HandleFunc("POST /api/v1/logs/{kind}/list", a(w.logList))
-	m.HandleFunc("POST /api/v1/logs/{kind}/values", a(w.logValues))
-	m.HandleFunc("POST /api/v1/logs/{kind}/summary", a(w.logSummary))
-	m.HandleFunc("POST /api/v1/logs/{kind}/export", a(w.logExport))
-	m.HandleFunc("GET /api/v1/logs/audit", a(w.auditList))
-	m.HandleFunc("GET /api/v1/logs/sys", a(w.sysList))
-	m.HandleFunc("/api/", func(rw http.ResponseWriter, r *http.Request) { writeErr(rw, 404, "no such API call") })
-	return m
+// ---- sign in ----
+
+var (
+	dummyOnce sync.Once
+	dummy     string
+)
+
+// dummyHash is a bcrypt hash to check a password against when the username does not exist.
+func dummyHash() string {
+	dummyOnce.Do(func() { dummy, _ = store.HashPassword(store.RandomAlnum(16)) })
+	return dummy
 }
 
-// ---- sign in ----
+// useCode checks a two-factor code and refuses one that was already used.
+func (w *webServer) useCode(adminID int64, secret, code string) bool {
+	step, ok := totp.Step(secret, code)
+	if !ok {
+		return false
+	}
+	for {
+		v, loaded := w.totp.LoadOrStore(adminID, step)
+		if !loaded {
+			return true
+		}
+		last := v.(uint64)
+		if step <= last {
+			return false
+		}
+		if w.totp.CompareAndSwap(adminID, last, step) {
+			return true
+		}
+	}
+}
 
 func (w *webServer) login(rw http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -96,26 +61,34 @@ func (w *webServer) login(rw http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	ips := ip.String()
-	if w.blocked(ips) {
+	key := tryKey(ip)
+	attempt, allowed := w.try(key)
+	if !allowed {
 		writeErr(rw, 429, "too many failed attempts, try again in 15 minutes")
 		return
 	}
 	a, err := w.p.DB.AdminByName(strings.TrimSpace(in.Username))
-	ok := err == nil && store.CheckPassword(a.PassHash, in.Password)
+	passOK := false
+	if err == nil {
+		passOK = store.CheckPassword(a.PassHash, in.Password)
+	} else {
+		store.CheckPassword(dummyHash(), in.Password) // as slow as a real user, so names do not show
+	}
+	ok := passOK
 	if ok && a.TOTPSecret != "" {
 		if in.Code == "" {
 			writeJSON(rw, map[string]bool{"need_code": true})
 			return
 		}
-		ok = totp.Check(a.TOTPSecret, in.Code)
+		ok = w.useCode(a.ID, a.TOTPSecret, in.Code)
 	}
 	if !ok {
-		n, blocked := w.failed(ips)
+		blocked := w.tryFailed(key, attempt)
 		why := "wrong username or password"
-		if a != nil && a.TOTPSecret != "" && in.Code != "" {
+		if passOK {
 			why = "wrong two-factor code"
 		}
-		details := why + ", attempt " + itoa(n)
+		details := why + ", attempt " + itoa(attempt)
 		result := "failed"
 		if blocked {
 			details = why + ", IP blocked 15 min"
@@ -126,6 +99,7 @@ func (w *webServer) login(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 401, why)
 		return
 	}
+	w.tryOK(key)
 	if err := w.setSession(rw, r, a.ID); err != nil {
 		writeErr(rw, 500, err.Error())
 		return

@@ -13,7 +13,9 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Sir-MmD/dns-ui/internal/config"
@@ -47,7 +49,12 @@ func (p *Panel) tgCall(ctx context.Context, t config.Telegram, method string, bo
 	req.Header.Set("Content-Type", ctype)
 	resp, err := p.telegramClient(t).Do(req)
 	if err != nil {
-		return err
+		// Go puts the request URL, bot token included, into the error: keep only the cause
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return errors.New("Telegram: " + strings.ReplaceAll(err.Error(), t.Token, "<token>"))
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -100,6 +107,7 @@ func (p *Panel) tgSend(ctx context.Context, t config.Telegram, text string) erro
 
 func (p *Panel) tgDocument(ctx context.Context, t config.Telegram, name string, r io.Reader, caption string) error {
 	pr, pw := io.Pipe()
+	defer pr.Close() // when tgCall returns without reading it all, the writer below stops too
 	mw := multipart.NewWriter(pw)
 	go func() {
 		mw.WriteField("chat_id", t.ChatID)

@@ -51,16 +51,21 @@ func (e *Engine) setL7(on bool) error {
 }
 
 func (e *Engine) accept(ln net.Listener, tlsPort bool) {
+	wait := 5 * time.Millisecond
 	for {
 		c, err := ln.Accept()
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(50 * time.Millisecond)
-				continue
+			if errors.Is(err, net.ErrClosed) {
+				return
 			}
-			return
+			// out of file descriptors or memory: wait and try again rather than stop for good
+			time.Sleep(wait)
+			if wait < time.Second {
+				wait *= 2
+			}
+			continue
 		}
+		wait = 5 * time.Millisecond
 		go e.handle(c, tlsPort)
 	}
 }

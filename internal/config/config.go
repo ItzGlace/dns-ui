@@ -2,6 +2,8 @@
 package config
 
 import (
+	"regexp"
+
 	"github.com/Sir-MmD/dns-ui/internal/store"
 )
 
@@ -177,3 +179,9 @@ func LoadUpdate(db *store.DB) Update {
 	db.GetJSON(KeyUpdate, &v)
 	return v
 }
+
+var pathRe = regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
+
+// ValidPath reports whether a web path (the panel path, the DoH path) is safe to serve: it
+// starts with / and has only letters, digits and . _ ~ - /.
+func ValidPath(p string) bool { return pathRe.MatchString(p) }

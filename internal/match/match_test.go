@@ -8,6 +8,9 @@ import (
 )
 
 func TestMatch(t *testing.T) {
+	if geo.BundledVersion() == "" {
+		t.Skip("no geo files in internal/geo/data: build.sh downloads them")
+	}
 	s, err := geo.Open("", true)
 	if err != nil {
 		t.Fatal(err)

@@ -126,6 +126,7 @@ const NAV: [string, string, string, string][] = [
   ['clients', 'Clients', 'i-users', 'clients'],
   ['settings', 'Settings', 'i-sliders', 'settings'],
   ['logs', 'Logs', 'i-file', 'logs'],
+  ['api', 'API', 'i-terminal', 'api-docs'],
 ];
 
 function injectSprite() {

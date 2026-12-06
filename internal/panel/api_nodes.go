@@ -2,6 +2,9 @@ package panel
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -94,7 +97,25 @@ func (w *webServer) joinToken(r *http.Request, n *store.Node) (string, error) {
 	}
 	base := w.baseURL(r)
 	t := node.JoinToken{Panel: base, Secret: secret, CA: w.p.CA.Fingerprint(), NodeID: n.ID, Port: n.APIPort}
-	return "bash <(curl -Lks " + base + "node.sh) --join " + t.Encode(), nil
+	// the panel may have no trusted certificate yet, so the command checks node.sh by its
+	// SHA-256 (and node.sh checks the binary) instead of trusting the connection
+	sh, err := w.renderNodeSh(base)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(sh))
+	return fmt.Sprintf("f=$(mktemp) && curl -fsSLk -o \"$f\" '%snode.sh' && echo \"%x  $f\" | sha256sum -c --quiet && bash \"$f\" --join %s; rm -f \"$f\"",
+		base, sum, t.Encode()), nil
+}
+
+func (w *webServer) getNode(rw http.ResponseWriter, r *http.Request) {
+	n, err := w.p.DB.Node(pathID(r))
+	if err != nil {
+		writeErr(rw, 404, "no such node")
+		return
+	}
+	groups, _ := w.p.DB.Groups()
+	writeJSON(rw, w.nodeView(n, groups, w.traffic24h()))
 }
 
 func (w *webServer) saveNode(rw http.ResponseWriter, r *http.Request) {
@@ -233,6 +254,7 @@ func (w *webServer) deleteNode(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 404, "no such node")
 		return
 	}
+	w.p.forgetPendingCerts(n.ID)
 	if err := w.p.DB.DeleteNode(n.ID); err != nil {
 		writeErr(rw, 400, err.Error())
 		return
@@ -287,17 +309,22 @@ func (w *webServer) nodeJoin(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if w.blocked(ip.String()) {
+	key := "join|" + tryKey(ip)
+	attempt, allowed := w.try(key)
+	if !allowed {
 		writeErr(rw, 429, "too many failed attempts")
 		return
 	}
 	n, err := w.p.DB.Node(in.NodeID)
-	if err != nil || n.Local || n.JoinHash == "" || n.JoinHash != store.Hash(in.Secret) || n.JoinExpires < time.Now().Unix() {
-		w.failed(ip.String())
+	if err != nil || n.Local || n.JoinHash == "" || n.JoinExpires < time.Now().Unix() ||
+		!hmac.Equal([]byte(in.Proof), []byte(in.RequestProof([]byte(n.JoinHash)))) {
+		w.tryFailed(key, attempt)
 		w.audit(r, "node", "Node join refused", "invalid or expired token", "failed")
 		writeErr(rw, 403, "the token is invalid or expired: create a new install command in the panel")
 		return
 	}
+	w.tryOK(key)
+	joinKey := []byte(n.JoinHash)
 	addrs := append([]string{n.Addr}, in.Addrs...)
 	cert, exp, serial, err := w.p.CA.SignNode([]byte(in.CSR), n.ID, addrs)
 	if err != nil {
@@ -306,17 +333,24 @@ func (w *webServer) nodeJoin(rw http.ResponseWriter, r *http.Request) {
 	}
 	n.JoinHash, n.JoinExpires = "", 0
 	n.Joined = true
+	w.p.forgetPendingCerts(n.ID)
 	n.CertSerial, n.CertExpires = serial, exp.Unix()
 	if in.Port > 0 {
 		n.APIPort = in.Port
 	}
 	n.Info.Version, n.Info.Arch, n.Info.Addrs = in.Version, in.Arch, in.Addrs
-	if err := w.p.DB.SaveNode(n); err != nil {
+	err = w.p.DB.SaveNode(n)
+	if err == nil {
+		err = w.p.DB.SetNodeCert(n.ID, serial, exp.Unix())
+	}
+	if err != nil {
 		writeErr(rw, 500, err.Error())
 		return
 	}
 	w.audit(r, "node", "Node joined", n.Name+" ("+layers(n)+"), mTLS certificate issued, valid 2 years", "ok")
 	w.p.Log.Info("node joined", "comp", "node:"+n.Name, "from", ip)
 	go func() { time.Sleep(2 * time.Second); w.p.Rebuild() }()
-	writeJSON(rw, node.JoinResponse{Cert: string(cert), CA: string(w.p.CA.PEM), Name: n.Name})
+	resp := node.JoinResponse{Cert: string(cert), CA: string(w.p.CA.PEM), Name: n.Name}
+	resp.Proof = resp.ResponseProof(joinKey)
+	writeJSON(rw, resp)
 }

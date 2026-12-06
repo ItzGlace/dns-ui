@@ -56,7 +56,8 @@ type Site struct {
 }
 
 // ParseSite indexes a geosite.dat file. Categories are parsed lazily.
-func ParseSite(raw []byte) (*Site, error) {
+func ParseSite(raw []byte) (_ *Site, err error) {
+	defer recoverCorrupt(&err)
 	s := &Site{raw: raw, idx: map[string]siteEntry{}, cache: map[string][]Rule{}}
 	b := raw
 	off := 0
@@ -287,7 +288,8 @@ type IP struct {
 }
 
 // ParseIP reads geoip.dat. Only two-letter country codes are kept for the lookup.
-func ParseIP(raw []byte) (*IP, error) {
+func ParseIP(raw []byte) (_ *IP, err error) {
+	defer recoverCorrupt(&err)
 	g := &IP{}
 	ccIndex := map[string]uint16{}
 	b := raw
@@ -376,7 +378,7 @@ func (g *IP) addEntry(b []byte, ccIndex map[string]uint16) {
 	}
 	for _, c := range cidrs {
 		ip, bits := parseCIDR(c)
-		if len(ip) == 4 && bits <= 32 {
+		if len(ip) == 4 && bits >= 0 && bits <= 32 {
 			lo := binary.BigEndian.Uint32(ip)
 			var mask uint32
 			if bits < 32 {
@@ -384,7 +386,7 @@ func (g *IP) addEntry(b []byte, ccIndex map[string]uint16) {
 			}
 			lo &^= mask
 			g.v4 = append(g.v4, range4{lo: lo, hi: lo | mask, cc: idx})
-		} else if len(ip) == 16 && bits <= 128 {
+		} else if len(ip) == 16 && bits >= 0 && bits <= 128 {
 			var lo, hi [16]byte
 			copy(lo[:], ip)
 			for i := 0; i < 16; i++ {
@@ -406,9 +408,17 @@ func (g *IP) addEntry(b []byte, ccIndex map[string]uint16) {
 	}
 }
 
+// recoverCorrupt turns a panic while parsing into an error, so a broken file falls back to
+// the bundled copy instead of stopping the service.
+func recoverCorrupt(err *error) {
+	if r := recover(); r != nil {
+		*err = fmt.Errorf("the file is corrupt: %v", r)
+	}
+}
+
 func parseCIDR(b []byte) ([]byte, int) {
 	var ip []byte
-	bits := -1
+	bits := 0 // proto3 leaves out a zero prefix length
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
 		if n < 0 {

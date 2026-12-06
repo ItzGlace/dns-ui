@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -86,6 +87,9 @@ func (d *DB) FirstAdmin() (*Admin, error) {
 
 // SetAdmin creates the first admin or changes its username and password.
 func (d *DB) SetAdmin(username, password string) error {
+	if err := PasswordOK(password); err != nil {
+		return err
+	}
 	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
@@ -115,6 +119,18 @@ func CheckPassword(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
+// PasswordOK checks a new password's length: 8 characters or more, and at most 72 bytes,
+// all that bcrypt uses.
+func PasswordOK(p string) error {
+	if utf8.RuneCountInString(p) < 8 {
+		return errors.New("use at least 8 characters for the password")
+	}
+	if len(p) > 72 {
+		return errors.New("the password is too long (72 bytes at most)")
+	}
+	return nil
+}
+
 // HashPassword returns a bcrypt hash.
 func HashPassword(p string) (string, error) {
 	h, err := bcrypt.GenerateFromPassword([]byte(p), bcrypt.DefaultCost)
@@ -140,6 +156,11 @@ func (d *DB) Session(tok string) (int64, error) {
 		return 0, ErrNotFound
 	}
 	return id, nil
+}
+
+// DeleteOtherSessions signs an admin out everywhere but the session keep ("" for all).
+func (d *DB) DeleteOtherSessions(adminID int64, keep string) {
+	d.W.Exec(`DELETE FROM sessions WHERE admin_id=? AND token_hash<>?`, adminID, Hash(keep))
 }
 
 func (d *DB) DeleteSession(tok string) {

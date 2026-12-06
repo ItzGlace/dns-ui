@@ -116,7 +116,8 @@ func parseSNI(b []byte) (string, error) {
 // readHTTPHost reads an HTTP request head and returns every byte read, the Host and the path.
 func readHTTPHost(r io.Reader) ([]byte, string, string, error) {
 	var buf bytes.Buffer
-	br := bufio.NewReaderSize(io.TeeReader(r, &buf), 4096)
+	// a request head is never this big; without a limit one slow client could fill memory
+	br := bufio.NewReaderSize(io.TeeReader(io.LimitReader(r, 16<<10), &buf), 4096)
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return buf.Bytes(), "", "", err

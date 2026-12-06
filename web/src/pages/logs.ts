@@ -113,11 +113,11 @@ start(async () => {
         { k: 'client', label: 'Client', icon: 'i-users', fmt: v => '<span class="mono">' + esc(v) + '</span>', text: true },
         { k: 'qname', label: 'Domain', icon: 'i-globe', fmt: v => '<span class="mono">' + esc(v) + '</span>', text: true },
         { k: 'group', label: 'DNS group', icon: 'i-route', fmt: v => esc(gName(v)), norm: groupNorm },
-        { k: 'mode', label: 'Layer', icon: 'i-layers', fmt: v => v === 'DIRECT' ? 'Direct' : v, norm: up },
+        { k: 'mode', label: 'Layer', icon: 'i-layers', fmt: v => v === 'DIRECT' ? 'Direct' : esc(v), norm: up },
         { k: 'node', label: 'Node', icon: 'i-server', fmt: v => '<span class="mono">' + esc(nName(v)) + '</span>', norm: nodeNorm },
         { k: 'type', label: 'Record type', icon: 'i-file', fmt: v => '<span class="mono">' + esc(v) + '</span>', norm: up },
         { k: 'rcode', label: 'Result', icon: 'i-check', fmt: v => '<span class="mono">' + esc(v) + '</span>', norm: up },
-        { k: 'cache', label: 'Cache', icon: 'i-db', fmt: v => v, norm: s => s.toLowerCase() },
+        { k: 'cache', label: 'Cache', icon: 'i-db', fmt: v => esc(v), norm: s => s.toLowerCase() },
         { k: 'proto', label: 'Protocol', icon: 'i-link', fmt: v => '<span class="mono">' + esc(v) + '</span>', norm: s => s.toLowerCase() },
       ],
       seg: { k: 'mode', options: [['L7', 'L7'], ['L4', 'L4'], ['DIRECT', 'Direct']] },
@@ -140,11 +140,11 @@ start(async () => {
       + '<td><span class="tag ' + (l === 'L7' ? 'tag--l7' : 'tag--l4') + ' fv" data-f="layer" data-v="' + l + '">' + l + '</span></td>'
       + '<td><span class="fv" data-f="cc" data-v="' + esc(c.cc) + '">' + country(c.cc) + '</span></td>'
       + '<td class="m"><span class="fv" data-f="client" data-v="' + esc(c.client) + '">' + esc(c.client) + '</span></td>'
-      + '<td class="m"><span class="fv" data-f="dest" data-v="' + esc(c.dest) + '">' + esc(c.dest) + '</span> <span class="dim">' + c.proto.toUpperCase() + ' ' + c.port + '</span></td>'
+      + '<td class="m"><span class="fv" data-f="dest" data-v="' + esc(c.dest) + '">' + esc(c.dest) + '</span> <span class="dim">' + esc(String(c.proto).toUpperCase()) + ' ' + esc(String(c.port)) + '</span></td>'
       + '<td class="m dim"><span class="fv" data-f="node" data-v="' + c.node_id + '">' + esc(nName(c.node_id)) + '</span>' + (c.pool ? ' · ' + esc(c.pool) : '') + '</td>'
       + '<td class="m r">' + (c.result === 'refused' ? '0 s' : Math.floor(dur / 60) + 'm ' + (dur % 60) + 's') + '</td>'
       + '<td class="m r">' + bytes(c.up) + ' / ' + bytes(c.down) + '</td>'
-      + '<td><span class="pill ' + (c.result === 'refused' || c.result === 'failed' ? 'pill--error' : c.result === 'open' ? 'pill--info' : 'pill--off') + ' fv" data-f="result" data-v="' + c.result + '">' + c.result + '</span></td></tr>';
+      + '<td><span class="pill ' + (c.result === 'refused' || c.result === 'failed' ? 'pill--error' : c.result === 'open' ? 'pill--info' : 'pill--off') + ' fv" data-f="result" data-v="' + esc(c.result) + '">' + esc(c.result) + '</span></td></tr>';
   }
   let conn: ReturnType<typeof serverLog<C>> | null = null;
   loaders.conn = () => {
@@ -158,10 +158,10 @@ start(async () => {
           { k: 'cc', label: 'Country', icon: 'i-pin', fmt: v => country(v), norm: up },
           { k: 'client', label: 'Client', icon: 'i-users', fmt: v => '<span class="mono">' + esc(v) + '</span>', text: true },
           { k: 'dest', label: 'Destination', icon: 'i-globe', fmt: v => '<span class="mono">' + esc(v) + '</span>', text: true },
-          { k: 'layer', label: 'Layer', icon: 'i-layers', fmt: v => v, norm: up },
+          { k: 'layer', label: 'Layer', icon: 'i-layers', fmt: v => esc(v), norm: up },
           { k: 'node', label: 'Node', icon: 'i-server', fmt: v => '<span class="mono">' + esc(nName(v)) + '</span>', norm: nodeNorm },
           { k: 'group', label: 'DNS group', icon: 'i-route', fmt: v => esc(gName(v)), norm: groupNorm },
-          { k: 'result', label: 'Result', icon: 'i-check', fmt: v => v, norm: s => s.toLowerCase() },
+          { k: 'result', label: 'Result', icon: 'i-check', fmt: v => esc(v), norm: s => s.toLowerCase() },
         ],
         seg: { k: 'layer', options: [['L7', 'L7 SNI'], ['L4', 'L4 flows']] },
         views: [{ name: 'Refused', f: [{ k: 'result', not: false, vals: ['refused'], text: '' }] }, { name: 'Failed', f: [{ k: 'result', not: false, vals: ['failed'], text: '' }] }, { name: 'Outside Iran', f: [{ k: 'cc', not: true, vals: ['IR'], text: '' }] }],

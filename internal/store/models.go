@@ -161,9 +161,16 @@ func (d *DB) SaveNode(n *Node) error {
 		n.ID, _ = res.LastInsertId()
 		return nil
 	}
-	_, err := d.W.Exec(`UPDATE nodes SET name=?,enabled=?,addr=?,addr6=?,api_port=?,l7=?,l4=?,pool=?,cert_serial=?,cert_expires=?,join_hash=?,join_expires=?,joined=?,info=? WHERE id=?`,
-		n.Name, b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool), n.CertSerial, n.CertExpires, n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.ID)
+	_, err := d.W.Exec(`UPDATE nodes SET name=?,enabled=?,addr=?,addr6=?,api_port=?,l7=?,l4=?,pool=?,join_hash=?,join_expires=?,joined=?,info=? WHERE id=?`,
+		n.Name, b2i(n.Enabled), n.Addr, n.Addr6, n.APIPort, b2i(n.L7), b2i(n.L4), js(n.Pool), n.JoinHash, n.JoinExpires, b2i(n.Joined), js(n.Info), n.ID)
 	return uniq(err, "a node with this name exists")
+}
+
+// SetNodeCert records a node's new certificate. SaveNode leaves these columns alone, so a
+// renewal is never undone by a save of an older copy of the node.
+func (d *DB) SetNodeCert(id int64, serial string, expires int64) error {
+	_, err := d.W.Exec(`UPDATE nodes SET cert_serial=?, cert_expires=? WHERE id=?`, serial, expires, id)
+	return err
 }
 
 // SetNodeInfo stores what a node reported without touching its settings.
