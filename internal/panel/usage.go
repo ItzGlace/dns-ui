@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Sir-MmD/dns-ui/internal/config"
 	"github.com/Sir-MmD/dns-ui/internal/engine"
 	"github.com/Sir-MmD/dns-ui/internal/store"
 )
